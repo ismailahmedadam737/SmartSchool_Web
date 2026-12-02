@@ -46,7 +46,7 @@ class _ExaminationPageState extends State<ExaminationPage> {
   bool isLoading = false;
   bool isSavingManual = false;
 
-  final List<String> subjects = ["Math", "English", "Somali", "Arabic", "Islamic", "Science", "Social"];
+  List<String> subjects = ["Math", "English", "Somali", "Arabic", "Islamic", "Science", "Social"];
   Map<String, num> scoresMap = {};
 
   String studentSearchQuery = '';
@@ -67,7 +67,114 @@ class _ExaminationPageState extends State<ExaminationPage> {
     } else {
       isTeacherView = true;
     }
+    _loadSavedSubjects();
     _loadInitialData();
+  }
+
+  Future<void> _loadSavedSubjects() async {
+    try {
+      final saved = await ApiService.getPersistentSetting('exam_subjects');
+      if (saved != null && saved.isNotEmpty) {
+        final decoded = jsonDecode(saved);
+        if (decoded is List) {
+          final loadedList = decoded.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+          if (loadedList.isNotEmpty && mounted) {
+            setState(() {
+              for (final s in loadedList) {
+                if (!subjects.any((existing) => existing.toLowerCase() == s.toLowerCase())) {
+                  subjects.add(s);
+                }
+              }
+            });
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Error loading subjects: $e");
+    }
+  }
+
+  void _showAddSubjectDialog() {
+    final TextEditingController controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: const [
+            Icon(Icons.library_add, color: Colors.indigo),
+            SizedBox(width: 8),
+            Text("Kudar Maado Cusub", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(
+            hintText: "Tusaale: Physics, Chemistry, ICT...",
+            labelText: "Magaca Maadada",
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          onSubmitted: (_) {
+            final name = controller.text.trim();
+            if (name.isNotEmpty) {
+              Navigator.pop(ctx);
+              _addNewSubject(name);
+            }
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Ka noqo"),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              final name = controller.text.trim();
+              if (name.isEmpty) return;
+              Navigator.pop(ctx);
+              _addNewSubject(name);
+            },
+            icon: const Icon(Icons.add, color: Colors.white, size: 18),
+            label: const Text("Kudar"),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.indigo,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addNewSubject(String rawName) async {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return;
+
+    final exists = subjects.any((s) => s.toLowerCase() == trimmed.toLowerCase());
+    if (exists) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Maadada '$trimmed' hore ayey u jirtaa!"), backgroundColor: Colors.orange),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      subjects.add(trimmed);
+      scoresMap[trimmed] = 0;
+    });
+
+    await ApiService.savePersistentSetting('exam_subjects', subjects);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Maadada '$trimmed' waa lagu daray!"), backgroundColor: Colors.green),
+      );
+    }
   }
 
   Future<void> _loadInitialData() async {
@@ -617,6 +724,23 @@ pw.Text(
                       if (isTeacherView) ...[
                         _buildUploadResultsButton(isCompact: isMobile),
                         SizedBox(width: isMobile ? 4 : 8),
+                        Tooltip(
+                          message: "Kudar Maado Cusub (+ Subject)",
+                          child: InkWell(
+                            onTap: _showAddSubjectDialog,
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.indigo.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.indigo.shade200),
+                              ),
+                              child: const Icon(Icons.add, color: Colors.indigo, size: 20),
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: isMobile ? 2 : 4),
                         IconButton(
                           icon: const Icon(Icons.settings, color: Colors.grey), 
                           onPressed: _showSettings
@@ -932,8 +1056,28 @@ pw.Text(
                   Text("$selectedExamType - Max: $maxAllowed", style: const TextStyle(color: Colors.grey)),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: isSavingManual ? null : () async {
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: "Kudar Maado Cusub (+ Subject)",
+                    child: InkWell(
+                      onTap: _showAddSubjectDialog,
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.indigo.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.indigo.shade200),
+                        ),
+                        child: const Icon(Icons.add, color: Colors.indigo, size: 22),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: isSavingManual ? null : () async {
                   setState(() => isSavingManual = true);
                   try {
                     List<Map<String, dynamic>> finalGrades = subjects.map((s) => {
@@ -995,15 +1139,17 @@ pw.Text(
                     }
                   }
                 },
-                icon: isSavingManual
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                      )
-                    : const Icon(Icons.save, color: Colors.white),
-                label: Text(isSavingManual ? "Keydinayaa..." : "Kaydi"),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                    icon: isSavingManual
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save, color: Colors.white),
+                    label: Text(isSavingManual ? "Keydinayaa..." : "Kaydi"),
+                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                  ),
+                ],
               ),
             ],
           ),
