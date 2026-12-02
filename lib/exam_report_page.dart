@@ -33,6 +33,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
   late String examType1;
   late String examType2;
   bool isLoading = true;
+  bool isPrintMode = false;
   bool sortByTotalDesc = false;
   String searchQuery = '';
 
@@ -202,10 +203,20 @@ class _ExamReportPageState extends State<ExamReportPage> {
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
         ),
         actions: [
+          IconButton(
+            tooltip: isPrintMode ? 'Muuji Shaandhaynta (Show Filters)' : 'Qari Shaandhaynta (Print View)',
+            onPressed: () => setState(() => isPrintMode = !isPrintMode),
+            icon: Icon(isPrintMode ? Icons.filter_list : Icons.visibility_off_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: ElevatedButton.icon(
-              onPressed: isLoading ? null : () => _printReportPdf(schoolName, students, classes, generatedStr),
+              onPressed: isLoading
+                  ? null
+                  : () {
+                      setState(() => isPrintMode = true);
+                      _printReportPdf(schoolName, students, classes, generatedStr);
+                    },
               icon: const Icon(Icons.print, size: 18),
               label: const Text('Print / PDF (A4 Landscape)'),
               style: ElevatedButton.styleFrom(
@@ -219,7 +230,8 @@ class _ExamReportPageState extends State<ExamReportPage> {
       ),
       body: Column(
         children: [
-          // Filter Bar
+          // Filter Bar (hidden when printing / Print View)
+          if (!isPrintMode)
           Container(
             color: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -809,12 +821,38 @@ class _ExamReportPageState extends State<ExamReportPage> {
     final t2Short = _shortExamLabel(examType2);
 
     final navy = PdfColor.fromHex('#1E3A8A');
+    final navyDark = PdfColor.fromHex('#1E40AF');
     final blue = PdfColor.fromHex('#1D4ED8');
     final teal = PdfColor.fromHex('#0F766E');
+    final tealDark = PdfColor.fromHex('#115E59');
     final purple = PdfColor.fromHex('#6B21A8');
     final crimson = PdfColor.fromHex('#991B1B');
     final borderGrey = PdfColor.fromHex('#CBD5E1');
     final rowAlt = PdfColor.fromHex('#F8FAFC');
+    final greenBg = PdfColor.fromHex('#ECFDF5');
+    final greenBorder = PdfColor.fromHex('#A7F3D0');
+    final greenText = PdfColor.fromHex('#065F46');
+
+    const double usableWidth = 805.89; // A4 landscape (841.89) - 2*18 margin
+    const double colNumW = 22;
+    const double colIdW = 46;
+    const double colNameW = 130;
+    const double colTot1W = 36;
+    const double colTot2W = 36;
+    const double colFinalW = 40;
+    final int subjCount = widget.subjects.isNotEmpty ? widget.subjects.length : 1;
+    final double subjW = (usableWidth - colNumW - colIdW - colNameW - colTot1W - colTot2W - colFinalW) / (subjCount * 2);
+
+    final Map<int, pw.TableColumnWidth> pdfColWidths = {
+      0: const pw.FixedColumnWidth(colNumW),
+      1: const pw.FixedColumnWidth(colIdW),
+      2: const pw.FixedColumnWidth(colNameW),
+      for (int j = 0; j < subjCount; j++) 3 + j: pw.FixedColumnWidth(subjW),
+      3 + subjCount: const pw.FixedColumnWidth(colTot1W),
+      for (int j = 0; j < subjCount; j++) 4 + subjCount + j: pw.FixedColumnWidth(subjW),
+      4 + subjCount * 2: const pw.FixedColumnWidth(colTot2W),
+      5 + subjCount * 2: const pw.FixedColumnWidth(colFinalW),
+    };
 
     pdf.addPage(
       pw.MultiPage(
@@ -855,6 +893,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                     _pdfPill('Scope: ${selectedClass ?? "All Classes"}'),
                     _pdfPill('Max mark: ${widget.examMaxMarks[examType1] ?? 100} / ${widget.examMaxMarks[examType2] ?? 100}'),
                     _pdfPill('Type: Marks entered'),
+                    _pdfPill('Prepared by: Exam Office'),
                   ],
                 ),
               ],
@@ -889,24 +928,49 @@ class _ExamReportPageState extends State<ExamReportPage> {
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Text('Class: $cls', style: pw.TextStyle(color: navy, fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                  pw.Text('${clsStudents.length} student(s)', style: pw.TextStyle(color: teal, fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                  pw.Container(
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: pw.BoxDecoration(
+                      color: greenBg,
+                      borderRadius: pw.BorderRadius.circular(10),
+                      border: pw.Border.all(color: greenBorder, width: 0.6),
+                    ),
+                    child: pw.Text(
+                      '${clsStudents.length} student(s)',
+                      style: pw.TextStyle(color: greenText, fontSize: 8.5, fontWeight: pw.FontWeight.bold),
+                    ),
+                  ),
                 ],
               ),
               pw.SizedBox(height: 5),
+              // TIER 1 GROUPED HEADER
+              pw.Row(
+                children: [
+                  _pdfFixedHdr('#', colNumW, 18, navy),
+                  _pdfFixedHdr('Student ID', colIdW, 18, navy),
+                  _pdfFixedHdr('Student name', colNameW, 18, navy, align: pw.Alignment.centerLeft),
+                  _pdfFixedHdr(examType1, subjW * subjCount, 18, blue),
+                  _pdfFixedHdr('$t1Short Total', colTot1W, 18, navyDark),
+                  _pdfFixedHdr(examType2, subjW * subjCount, 18, teal),
+                  _pdfFixedHdr('$t2Short Total', colTot2W, 18, tealDark),
+                  _pdfFixedHdr('Final Total', colFinalW, 18, purple),
+                ],
+              ),
+              // TIER 2 SUBJECT HEADER + DATA TABLE
               pw.Table(
+                columnWidths: pdfColWidths,
                 border: pw.TableBorder.all(color: borderGrey, width: 0.5),
                 children: [
-                  // Header row
                   pw.TableRow(
                     children: [
-                      _pdfHdr('#', navy),
-                      _pdfHdr('ID', navy),
-                      _pdfHdr('Student name', navy, align: pw.Alignment.centerLeft),
-                      ...widget.subjects.map((s) => _pdfHdr('${_shortSubject(s)}\n($t1Short)', blue)),
-                      _pdfHdr('$t1Short\nTotal', navy),
-                      ...widget.subjects.map((s) => _pdfHdr('${_shortSubject(s)}\n($t2Short)', teal)),
-                      _pdfHdr('$t2Short\nTotal', teal),
-                      _pdfHdr('Final\nTotal', purple),
+                      _pdfHdr('', navy),
+                      _pdfHdr('', navy),
+                      _pdfHdr('', navy),
+                      ...widget.subjects.map((s) => _pdfHdr(_shortSubject(s), blue)),
+                      _pdfHdr('', navyDark),
+                      ...widget.subjects.map((s) => _pdfHdr(_shortSubject(s), teal)),
+                      _pdfHdr('', tealDark),
+                      _pdfHdr('', purple),
                     ],
                   ),
                   // Student rows
@@ -996,6 +1060,24 @@ class _ExamReportPageState extends State<ExamReportPage> {
             pw.Text(val, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
           ],
         ),
+      ),
+    );
+  }
+
+  pw.Widget _pdfFixedHdr(String text, double width, double height, PdfColor bg, {pw.Alignment align = pw.Alignment.center}) {
+    return pw.Container(
+      width: width,
+      height: height,
+      padding: const pw.EdgeInsets.symmetric(horizontal: 3),
+      alignment: align,
+      decoration: pw.BoxDecoration(
+        color: bg,
+        border: pw.Border.all(color: PdfColor.fromInt(0x44FFFFFF), width: 0.4),
+      ),
+      child: pw.Text(
+        text,
+        textAlign: pw.TextAlign.center,
+        style: pw.TextStyle(color: PdfColors.white, fontSize: 6.8, fontWeight: pw.FontWeight.bold),
       ),
     );
   }
