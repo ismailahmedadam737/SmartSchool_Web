@@ -1,0 +1,1043 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+import 'package:iftiinshe/Service/api_service.dart';
+import 'models/student_model.dart';
+
+class ExamReportPage extends StatefulWidget {
+  final List<StudentModel> allStudents;
+  final List<String> availableClasses;
+  final List<String> subjects;
+  final List<String> examTypes;
+  final Map<String, int> examMaxMarks;
+  final String? initialClass;
+
+  const ExamReportPage({
+    super.key,
+    required this.allStudents,
+    required this.availableClasses,
+    required this.subjects,
+    required this.examTypes,
+    required this.examMaxMarks,
+    this.initialClass,
+  });
+
+  @override
+  State<ExamReportPage> createState() => _ExamReportPageState();
+}
+
+class _ExamReportPageState extends State<ExamReportPage> {
+  String? selectedClass; // null = All Classes
+  late String examType1;
+  late String examType2;
+  bool isLoading = true;
+  bool sortByTotalDesc = false;
+  String searchQuery = '';
+
+  // studentId -> List<Map<String, dynamic>> of exam results
+  final Map<int, List<Map<String, dynamic>>> _resultsByStudentId = {};
+
+  @override
+  void initState() {
+    super.initState();
+    selectedClass = widget.initialClass ??
+        (widget.availableClasses.isNotEmpty ? widget.availableClasses.first : null);
+    examType1 = widget.examTypes.isNotEmpty ? widget.examTypes.first : 'Monthly Exam';
+    examType2 = widget.examTypes.length > 1 ? widget.examTypes[1] : examType1;
+    _fetchAllScopeResults();
+  }
+
+  List<StudentModel> get _scopedStudents {
+    var list = widget.allStudents.where((s) {
+      if (selectedClass == null) return true;
+      return s.className.trim().toLowerCase() == selectedClass!.trim().toLowerCase();
+    }).toList();
+
+    if (searchQuery.trim().isNotEmpty) {
+      final q = searchQuery.trim().toLowerCase();
+      list = list.where((s) => s.name.toLowerCase().contains(q)).toList();
+    }
+
+    if (sortByTotalDesc) {
+      list.sort((a, b) => _studentGrandTotal(b).compareTo(_studentGrandTotal(a)));
+    } else {
+      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    return list;
+  }
+
+  List<String> get _scopedClasses {
+    if (selectedClass != null) return [selectedClass!];
+    return widget.availableClasses;
+  }
+
+  Future<void> _fetchAllScopeResults() async {
+    setState(() => isLoading = true);
+    final targetStudents = selectedClass == null
+        ? widget.allStudents
+        : widget.allStudents
+            .where((s) => s.className.trim().toLowerCase() == selectedClass!.trim().toLowerCase())
+            .toList();
+
+    // Fetch only students not yet loaded, in parallel batches of 15
+    final toFetch = targetStudents.where((s) {
+      final id = s.id ?? int.tryParse(s.idString) ?? 0;
+      return id > 0 && !_resultsByStudentId.containsKey(id);
+    }).toList();
+
+    const int batchSize = 15;
+    for (int i = 0; i < toFetch.length; i += batchSize) {
+      final chunk = toFetch.sublist(i, (i + batchSize).clamp(0, toFetch.length));
+      await Future.wait(chunk.map((s) async {
+        final id = s.id ?? int.tryParse(s.idString) ?? 0;
+        if (id > 0) {
+          final res = await ApiService.getStudentResults(id);
+          _resultsByStudentId[id] = res;
+        }
+      }));
+    }
+
+    if (mounted) {
+      setState(() => isLoading = false);
+    }
+  }
+
+  num? _getScore(StudentModel s, String examType, String subject) {
+    final id = s.id ?? int.tryParse(s.idString) ?? 0;
+    final results = _resultsByStudentId[id];
+    if (results == null) return null;
+    for (final r in results) {
+      if ((r['exam_type']?.toString() ?? '') == examType &&
+          (r['subject']?.toString().toLowerCase() ?? '') == subject.toLowerCase()) {
+        final val = r['score'];
+        if (val == null) return null;
+        return (val is num) ? val : num.tryParse(val.toString());
+      }
+    }
+    return null;
+  }
+
+  num _getExamTotal(StudentModel s, String examType) {
+    num total = 0;
+    for (final subj in widget.subjects) {
+      final sc = _getScore(s, examType, subj);
+      if (sc != null) total += sc;
+    }
+    return total;
+  }
+
+  num _studentGrandTotal(StudentModel s) {
+    if (examType1 == examType2) return _getExamTotal(s, examType1);
+    return _getExamTotal(s, examType1) + _getExamTotal(s, examType2);
+  }
+
+  int _countMarksEntered(List<StudentModel> students, String examType) {
+    int count = 0;
+    for (final s in students) {
+      for (final subj in widget.subjects) {
+        if (_getScore(s, examType, subj) != null) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  String _formatNum(num? val) {
+    if (val == null) return '-';
+    return (val % 1 == 0) ? val.toInt().toString() : val.toStringAsFixed(1);
+  }
+
+  String _shortSubject(String s) {
+    switch (s.toLowerCase()) {
+      case 'islamic':
+        return 'Islamic';
+      case 'arabic':
+        return 'Arabic';
+      case 'somali':
+        return 'Somali';
+      case 'english':
+        return 'English';
+      case 'math':
+        return 'Maths';
+      case 'science':
+        return 'Science';
+      case 'social':
+        return 'Social';
+      default:
+        return s.length > 8 ? '${s.substring(0, 7)}.' : s;
+    }
+  }
+
+  String _shortExamLabel(String examType) {
+    if (examType == 'Monthly Exam') return 'M1';
+    if (examType == 'Term 1') return 'T1';
+    if (examType == 'Pre-Final') return 'PF';
+    if (examType == 'Final Exam') return 'FN';
+    return 'E1';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final students = _scopedStudents;
+    final classes = _scopedClasses;
+    final totalExpected = students.length * widget.subjects.length;
+    final entered1 = _countMarksEntered(students, examType1);
+    final entered2 = _countMarksEntered(students, examType2);
+    final generatedStr = DateFormat('M/d/yyyy h:mm a').format(DateTime.now());
+    final schoolName = (ApiService.currentTenantName != null && ApiService.currentTenantName!.isNotEmpty)
+        ? ApiService.currentTenantName!
+        : 'Iftiinshe School';
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFE2E8F0),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0F172A),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: const Text(
+          'Primary Exam Report',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: ElevatedButton.icon(
+              onPressed: isLoading ? null : () => _printReportPdf(schoolName, students, classes, generatedStr),
+              icon: const Icon(Icons.print, size: 18),
+              label: const Text('Print / PDF (A4 Landscape)'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF0D9488),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Filter Bar
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                // Class Filter
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Fasalka: ', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A))),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<String?>(
+                        value: selectedClass,
+                        underline: const SizedBox(),
+                        items: [
+                          const DropdownMenuItem<String?>(value: null, child: Text('All Classes')),
+                          ...widget.availableClasses.map((c) => DropdownMenuItem<String?>(value: c, child: Text(c))),
+                        ],
+                        onChanged: (val) {
+                          setState(() => selectedClass = val);
+                          _fetchAllScopeResults();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                // Exam 1 Selector
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Exam 1: ', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8))),
+                    const SizedBox(width: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.blue.shade200),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<String>(
+                        value: examType1,
+                        underline: const SizedBox(),
+                        items: widget.examTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                        onChanged: (val) => setState(() => examType1 = val!),
+                      ),
+                    ),
+                  ],
+                ),
+                // Exam 2 Selector
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Exam 2: ', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0F766E))),
+                    const SizedBox(width: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.teal.shade200),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: DropdownButton<String>(
+                        value: examType2,
+                        underline: const SizedBox(),
+                        items: widget.examTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                        onChanged: (val) => setState(() => examType2 = val!),
+                      ),
+                    ),
+                  ],
+                ),
+                // Search
+                SizedBox(
+                  width: 210,
+                  height: 38,
+                  child: TextField(
+                    onChanged: (v) => setState(() => searchQuery = v),
+                    decoration: InputDecoration(
+                      hintText: 'Raadi arday...',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                  ),
+                ),
+                // Sort toggle
+                ActionChip(
+                  avatar: Icon(sortByTotalDesc ? Icons.arrow_downward : Icons.sort_by_alpha, size: 16),
+                  label: Text(sortByTotalDesc ? 'Top Marks' : 'A-Z'),
+                  onPressed: () => setState(() => sortByTotalDesc = !sortByTotalDesc),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: isLoading
+                ? const Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        CircularProgressIndicator(color: Color(0xFF0F766E)),
+                        SizedBox(height: 12),
+                        Text('Waxaa la soo ururinayaa natiijooyinka ardayda...', style: TextStyle(fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  )
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.all(18),
+                    child: Center(
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 1320),
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: [
+                            BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 18, offset: const Offset(0, 6)),
+                          ],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 1. NAVY-TO-TEAL GRADIENT BANNER
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [Color(0xFF0C3B6E), Color(0xFF0F766E)],
+                                  begin: Alignment.centerLeft,
+                                  end: Alignment.centerRight,
+                                ),
+                                borderRadius: BorderRadius.all(Radius.circular(4)),
+                              ),
+                              child: Column(
+                                children: [
+                                  const Text(
+                                    'NATIONAL EDUCATION SYSTEM — PRIMARY EXAMINATION REPORT (LANDSCAPE A4)',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 10,
+                                      letterSpacing: 1.4,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    schoolName,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  const Text(
+                                    'Region: Maroodijeex  |  District: Hargaysa  |  Level: Primary',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Colors.white, fontSize: 12),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      _bannerPill('Academic year: ${DateTime.now().year}/${DateTime.now().year + 1}'),
+                                      _bannerPill('$examType1 + $examType2'),
+                                      _bannerPill('Scope: ${selectedClass ?? "All Classes"}'),
+                                      _bannerPill('Max mark: ${widget.examMaxMarks[examType1] ?? 100} / ${widget.examMaxMarks[examType2] ?? 100}'),
+                                      _bannerPill('Type: Marks entered'),
+                                      _bannerPill('Prepared by: Exam Office'),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+
+                            // 2. FIVE KPI SUMMARY CARDS
+                            LayoutBuilder(
+                              builder: (ctx, constraints) {
+                                final isNarrow = constraints.maxWidth < 750;
+                                final cards = [
+                                  _kpiCard('TOTAL STUDENTS', '${students.length}'),
+                                  _kpiCard('CLASSES', '${classes.length}'),
+                                  _kpiCard('${examType1.toUpperCase()} MARKS', '$entered1 / $totalExpected'),
+                                  _kpiCard('${examType2.toUpperCase()} MARKS', '$entered2 / $totalExpected'),
+                                  _kpiCard('GENERATED', generatedStr, smallValue: true),
+                                ];
+                                if (isNarrow) {
+                                  return Wrap(
+                                    spacing: 10,
+                                    runSpacing: 10,
+                                    children: cards.map((c) => SizedBox(width: (constraints.maxWidth - 10) / 2, child: c)).toList(),
+                                  );
+                                }
+                                return Row(
+                                  children: cards
+                                      .map((c) => Expanded(
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 5),
+                                              child: c,
+                                            ),
+                                          ))
+                                      .toList(),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 18),
+
+                            // 3. CLASS REPORT TABLES
+                            ...classes.map((cls) {
+                              final clsStudents = students
+                                  .where((s) => s.className.trim().toLowerCase() == cls.trim().toLowerCase())
+                                  .toList();
+                              if (clsStudents.isEmpty) return const SizedBox.shrink();
+                              return _buildClassSection(cls, clsStudents);
+                            }),
+
+                            const SizedBox(height: 24),
+
+                            // 4. SIGNATURE FOOTER (SCREENSHOT 2)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+                              decoration: BoxDecoration(
+                                border: Border.all(color: const Color(0xFFCBD5E1)),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      _signatureSlot('HEAD TEACHER SIGNATURE'),
+                                      const SizedBox(width: 28),
+                                      _signatureSlot('EXAM OFFICER SIGNATURE'),
+                                      const SizedBox(width: 28),
+                                      _signatureSlot('DATE'),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 18),
+                                  const Text(
+                                    'Confidential — for official school use only. National Education System.',
+                                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bannerPill(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.16),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withOpacity(0.35)),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
+      ),
+    );
+  }
+
+  Widget _kpiCard(String label, String value, {bool smallValue = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 6, offset: const Offset(0, 2)),
+        ],
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.6,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            value,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: const Color(0xFF0F172A),
+              fontSize: smallValue ? 13 : 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _signatureSlot(String title) {
+    return Expanded(
+      child: Column(
+        children: [
+          const SizedBox(height: 22),
+          Container(height: 1.5, color: const Color(0xFF0F172A)),
+          const SizedBox(height: 8),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Color(0xFF475569),
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.8,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClassSection(String className, List<StudentModel> clsStudents) {
+    final t1Short = _shortExamLabel(examType1);
+    final t2Short = _shortExamLabel(examType2);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8, top: 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Class: $className',
+                style: const TextStyle(
+                  color: Color(0xFF1E3A8A),
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFA7F3D0)),
+                ),
+                child: Text(
+                  '${clsStudents.length} student(s)',
+                  style: const TextStyle(
+                    color: Color(0xFF065F46),
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // TIER 1 HEADER (Group Headers)
+                Row(
+                  children: [
+                    _headerCell('#', width: 34, bg: const Color(0xFF1E3A8A)),
+                    _headerCell('Student ID', width: 76, bg: const Color(0xFF1E3A8A)),
+                    _headerCell('Student name', width: 210, bg: const Color(0xFF1E3A8A), align: Alignment.centerLeft),
+                    // Exam 1 Group
+                    Container(
+                      width: widget.subjects.length * 46.0,
+                      height: 28,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF1D4ED8),
+                        border: Border(
+                          left: BorderSide(color: Colors.white24),
+                          bottom: BorderSide(color: Colors.white24),
+                        ),
+                      ),
+                      child: Text(
+                        examType1,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                      ),
+                    ),
+                    _headerCell('$t1Short Total', width: 56, bg: const Color(0xFF1E40AF)),
+                    // Exam 2 Group
+                    Container(
+                      width: widget.subjects.length * 46.0,
+                      height: 28,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF0F766E),
+                        border: Border(
+                          left: BorderSide(color: Colors.white24),
+                          bottom: BorderSide(color: Colors.white24),
+                        ),
+                      ),
+                      child: Text(
+                        examType2,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                      ),
+                    ),
+                    _headerCell('$t2Short Total', width: 56, bg: const Color(0xFF115E59)),
+                    _headerCell('Final Total', width: 64, bg: const Color(0xFF6B21A8)),
+                  ],
+                ),
+                // TIER 2 HEADER (Subject Columns)
+                Row(
+                  children: [
+                    _subHeaderCell('', width: 34, bg: const Color(0xFF1E3A8A)),
+                    _subHeaderCell('', width: 76, bg: const Color(0xFF1E3A8A)),
+                    _subHeaderCell('', width: 210, bg: const Color(0xFF1E3A8A)),
+                    ...widget.subjects.map((s) => _subHeaderCell(_shortSubject(s), width: 46, bg: const Color(0xFF1D4ED8))),
+                    _subHeaderCell('', width: 56, bg: const Color(0xFF1E40AF)),
+                    ...widget.subjects.map((s) => _subHeaderCell(_shortSubject(s), width: 46, bg: const Color(0xFF0F766E))),
+                    _subHeaderCell('', width: 56, bg: const Color(0xFF115E59)),
+                    _subHeaderCell('', width: 64, bg: const Color(0xFF6B21A8)),
+                  ],
+                ),
+                // DATA ROWS
+                ...List.generate(clsStudents.length, (idx) {
+                  final s = clsStudents[idx];
+                  final rowBg = idx.isEven ? Colors.white : const Color(0xFFF8FAFC);
+                  final sId = s.id?.toString() ?? s.idString;
+                  final t1Total = _getExamTotal(s, examType1);
+                  final t2Total = _getExamTotal(s, examType2);
+                  final grandTotal = _studentGrandTotal(s);
+
+                  return Row(
+                    children: [
+                      _dataCell('${idx + 1}', width: 34, bg: rowBg),
+                      _dataCell(sId, width: 76, bg: rowBg),
+                      _dataCell(s.name, width: 210, bg: rowBg, align: Alignment.centerLeft, bold: true),
+                      ...widget.subjects.map((subj) {
+                        final sc = _getScore(s, examType1, subj);
+                        return _dataCell(_formatNum(sc), width: 46, bg: rowBg);
+                      }),
+                      _dataCell(
+                        _formatNum(t1Total),
+                        width: 56,
+                        bg: rowBg,
+                        bold: true,
+                        color: const Color(0xFF1E40AF),
+                      ),
+                      ...widget.subjects.map((subj) {
+                        final sc = _getScore(s, examType2, subj);
+                        return _dataCell(_formatNum(sc), width: 46, bg: rowBg);
+                      }),
+                      _dataCell(
+                        _formatNum(t2Total),
+                        width: 56,
+                        bg: rowBg,
+                        bold: true,
+                        color: const Color(0xFF0F766E),
+                      ),
+                      _dataCell(
+                        _formatNum(grandTotal),
+                        width: 64,
+                        bg: rowBg,
+                        bold: true,
+                        color: const Color(0xFF991B1B),
+                      ),
+                    ],
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+    );
+  }
+
+  Widget _headerCell(String text, {required double width, required Color bg, Alignment align = Alignment.center}) {
+    return Container(
+      width: width,
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: align,
+      decoration: BoxDecoration(
+        color: bg,
+        border: const Border(left: BorderSide(color: Colors.white24)),
+      ),
+      child: Text(
+        text,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 10.5),
+      ),
+    );
+  }
+
+  Widget _subHeaderCell(String text, {required double width, required Color bg}) {
+    return Container(
+      width: width,
+      height: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bg,
+        border: const Border(
+          left: BorderSide(color: Colors.white24),
+          bottom: BorderSide(color: Colors.white24),
+        ),
+      ),
+      child: Text(
+        text,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 9.5),
+      ),
+    );
+  }
+
+  Widget _dataCell(
+    String text, {
+    required double width,
+    required Color bg,
+    Alignment align = Alignment.center,
+    bool bold = false,
+    Color color = const Color(0xFF1E293B),
+  }) {
+    return Container(
+      width: width,
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      alignment: align,
+      decoration: BoxDecoration(
+        color: bg,
+        border: const Border(
+          top: BorderSide(color: Color(0xFFE2E8F0)),
+          left: BorderSide(color: Color(0xFFE2E8F0)),
+        ),
+      ),
+      child: Text(
+        text,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _printReportPdf(
+    String schoolName,
+    List<StudentModel> students,
+    List<String> classes,
+    String generatedStr,
+  ) async {
+    final pdf = pw.Document();
+    final totalExpected = students.length * widget.subjects.length;
+    final entered1 = _countMarksEntered(students, examType1);
+    final entered2 = _countMarksEntered(students, examType2);
+    final t1Short = _shortExamLabel(examType1);
+    final t2Short = _shortExamLabel(examType2);
+
+    final navy = PdfColor.fromHex('#1E3A8A');
+    final blue = PdfColor.fromHex('#1D4ED8');
+    final teal = PdfColor.fromHex('#0F766E');
+    final purple = PdfColor.fromHex('#6B21A8');
+    final crimson = PdfColor.fromHex('#991B1B');
+    final borderGrey = PdfColor.fromHex('#CBD5E1');
+    final rowAlt = PdfColor.fromHex('#F8FAFC');
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(18),
+        build: (context) => [
+          // Banner
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: pw.BoxDecoration(
+              gradient: pw.LinearGradient(colors: [PdfColor.fromHex('#0C3B6E'), teal]),
+              borderRadius: pw.BorderRadius.circular(4),
+            ),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                pw.Text(
+                  'NATIONAL EDUCATION SYSTEM — PRIMARY EXAMINATION REPORT (LANDSCAPE A4)',
+                  style: const pw.TextStyle(color: PdfColors.white, fontSize: 8),
+                ),
+                pw.SizedBox(height: 4),
+                pw.Text(
+                  schoolName,
+                  style: pw.TextStyle(color: PdfColors.white, fontSize: 18, fontWeight: pw.FontWeight.bold),
+                ),
+                pw.SizedBox(height: 2),
+                pw.Text(
+                  'Region: Maroodijeex  |  District: Hargaysa  |  Level: Primary',
+                  style: const pw.TextStyle(color: PdfColors.white, fontSize: 9),
+                ),
+                pw.SizedBox(height: 8),
+                pw.Wrap(
+                  spacing: 6,
+                  children: [
+                    _pdfPill('Academic year: ${DateTime.now().year}/${DateTime.now().year + 1}'),
+                    _pdfPill('$examType1 + $examType2'),
+                    _pdfPill('Scope: ${selectedClass ?? "All Classes"}'),
+                    _pdfPill('Max mark: ${widget.examMaxMarks[examType1] ?? 100} / ${widget.examMaxMarks[examType2] ?? 100}'),
+                    _pdfPill('Type: Marks entered'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 10),
+          // KPI Row
+          pw.Row(
+            children: [
+              _pdfKpi('TOTAL STUDENTS', '${students.length}', borderGrey),
+              pw.SizedBox(width: 6),
+              _pdfKpi('CLASSES', '${classes.length}', borderGrey),
+              pw.SizedBox(width: 6),
+              _pdfKpi('${examType1.toUpperCase()} MARKS', '$entered1 / $totalExpected', borderGrey),
+              pw.SizedBox(width: 6),
+              _pdfKpi('${examType2.toUpperCase()} MARKS', '$entered2 / $totalExpected', borderGrey),
+              pw.SizedBox(width: 6),
+              _pdfKpi('GENERATED', generatedStr, borderGrey),
+            ],
+          ),
+          pw.SizedBox(height: 12),
+
+          // Class Tables
+          ...classes.expand((cls) {
+            final clsStudents = students
+                .where((s) => s.className.trim().toLowerCase() == cls.trim().toLowerCase())
+                .toList();
+            if (clsStudents.isEmpty) return <pw.Widget>[];
+
+            return [
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('Class: $cls', style: pw.TextStyle(color: navy, fontSize: 12, fontWeight: pw.FontWeight.bold)),
+                  pw.Text('${clsStudents.length} student(s)', style: pw.TextStyle(color: teal, fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                ],
+              ),
+              pw.SizedBox(height: 5),
+              pw.Table(
+                border: pw.TableBorder.all(color: borderGrey, width: 0.5),
+                children: [
+                  // Header row
+                  pw.TableRow(
+                    children: [
+                      _pdfHdr('#', navy),
+                      _pdfHdr('ID', navy),
+                      _pdfHdr('Student name', navy, align: pw.Alignment.centerLeft),
+                      ...widget.subjects.map((s) => _pdfHdr('${_shortSubject(s)}\n($t1Short)', blue)),
+                      _pdfHdr('$t1Short\nTotal', navy),
+                      ...widget.subjects.map((s) => _pdfHdr('${_shortSubject(s)}\n($t2Short)', teal)),
+                      _pdfHdr('$t2Short\nTotal', teal),
+                      _pdfHdr('Final\nTotal', purple),
+                    ],
+                  ),
+                  // Student rows
+                  ...List.generate(clsStudents.length, (i) {
+                    final s = clsStudents[i];
+                    final bg = i.isEven ? PdfColors.white : rowAlt;
+                    final sId = s.id?.toString() ?? s.idString;
+                    final t1 = _getExamTotal(s, examType1);
+                    final t2 = _getExamTotal(s, examType2);
+                    final grand = _studentGrandTotal(s);
+
+                    return pw.TableRow(
+                      decoration: pw.BoxDecoration(color: bg),
+                      children: [
+                        _pdfCell('${i + 1}'),
+                        _pdfCell(sId),
+                        _pdfCell(s.name, align: pw.Alignment.centerLeft, bold: true),
+                        ...widget.subjects.map((subj) => _pdfCell(_formatNum(_getScore(s, examType1, subj)))),
+                        _pdfCell(_formatNum(t1), bold: true, color: blue),
+                        ...widget.subjects.map((subj) => _pdfCell(_formatNum(_getScore(s, examType2, subj)))),
+                        _pdfCell(_formatNum(t2), bold: true, color: teal),
+                        _pdfCell(_formatNum(grand), bold: true, color: crimson),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+              pw.SizedBox(height: 14),
+            ];
+          }),
+
+          pw.SizedBox(height: 12),
+          // Signature Box
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+            decoration: pw.BoxDecoration(border: pw.Border.all(color: borderGrey)),
+            child: pw.Column(
+              children: [
+                pw.Row(
+                  children: [
+                    _pdfSig('HEAD TEACHER SIGNATURE'),
+                    pw.SizedBox(width: 24),
+                    _pdfSig('EXAM OFFICER SIGNATURE'),
+                    pw.SizedBox(width: 24),
+                    _pdfSig('DATE'),
+                  ],
+                ),
+                pw.SizedBox(height: 12),
+                pw.Text(
+                  'Confidential — for official school use only. National Education System.',
+                  style: const pw.TextStyle(color: PdfColors.grey600, fontSize: 8),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    await Printing.layoutPdf(onLayout: (format) async => pdf.save());
+  }
+
+  pw.Widget _pdfPill(String text) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: pw.BoxDecoration(
+        color: PdfColor.fromInt(0x28FFFFFF),
+        borderRadius: pw.BorderRadius.circular(10),
+        border: pw.Border.all(color: PdfColor.fromInt(0x55FFFFFF), width: 0.5),
+      ),
+      child: pw.Text(text, style: const pw.TextStyle(color: PdfColors.white, fontSize: 7.5)),
+    );
+  }
+
+  pw.Widget _pdfKpi(String label, String val, PdfColor border) {
+    return pw.Expanded(
+      child: pw.Container(
+        padding: const pw.EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: border, width: 0.7),
+          borderRadius: pw.BorderRadius.circular(4),
+        ),
+        child: pw.Column(
+          children: [
+            pw.Text(label, style: const pw.TextStyle(color: PdfColors.grey700, fontSize: 7)),
+            pw.SizedBox(height: 3),
+            pw.Text(val, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  pw.Widget _pdfHdr(String text, PdfColor bg, {pw.Alignment align = pw.Alignment.center}) {
+    return pw.Container(
+      color: bg,
+      padding: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+      alignment: align,
+      child: pw.Text(
+        text,
+        textAlign: pw.TextAlign.center,
+        style: pw.TextStyle(color: PdfColors.white, fontSize: 6.8, fontWeight: pw.FontWeight.bold),
+      ),
+    );
+  }
+
+  pw.Widget _pdfCell(String text, {pw.Alignment align = pw.Alignment.center, bool bold = false, PdfColor color = PdfColors.black}) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+      alignment: align,
+      child: pw.Text(
+        text,
+        style: pw.TextStyle(
+          fontSize: 6.8,
+          color: color,
+          fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+        ),
+      ),
+    );
+  }
+
+  pw.Widget _pdfSig(String label) {
+    return pw.Expanded(
+      child: pw.Column(
+        children: [
+          pw.SizedBox(height: 18),
+          pw.Container(height: 1, color: PdfColors.black),
+          pw.SizedBox(height: 4),
+          pw.Text(label, style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold, color: PdfColors.grey700)),
+        ],
+      ),
+    );
+  }
+}

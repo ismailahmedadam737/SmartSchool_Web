@@ -7,6 +7,7 @@ import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 import 'package:iftiinshe/Service/api_service.dart';
 import '../models/student_model.dart';
+import 'exam_report_page.dart';
 
 // Packages-ka daabacaadda iyo PDF-ka
 import 'package:pdf/pdf.dart';
@@ -722,6 +723,8 @@ pw.Text(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (isTeacherView) ...[
+                        _buildExamReportButton(isCompact: isMobile),
+                        SizedBox(width: isMobile ? 4 : 8),
                         _buildUploadResultsButton(isCompact: isMobile),
                         SizedBox(width: isMobile ? 4 : 8),
                         Tooltip(
@@ -942,6 +945,8 @@ pw.Text(
           Text("Students $selectedClass", style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const Spacer(),
           if(isTeacherView && !isUserRole) ...[
+            _buildExamReportButton(),
+            const SizedBox(width: 8),
             _buildUploadResultsButton(),
             const SizedBox(width: 8),
             _buildExamTypeDropdown(),
@@ -1714,6 +1719,40 @@ pw.Text(
   }
 
   // >>> BULK EXAM RESULTS UPLOAD (WORD DOCUMENT) <<<
+
+  void _openExamReportPage() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => ExamReportPage(
+          allStudents: allStudents,
+          availableClasses: dynamicClasses,
+          subjects: subjects,
+          examTypes: examTypes,
+          examMaxMarks: examMaxMarks,
+          initialClass: selectedClass,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExamReportButton({bool isCompact = false}) {
+    return ElevatedButton.icon(
+      onPressed: _openExamReportPage,
+      icon: const Icon(Icons.assessment_rounded, size: 16, color: Colors.white),
+      label: Text(
+        isCompact ? "Report" : "Exam Report",
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+      ),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xFF0F766E),
+        foregroundColor: Colors.white,
+        elevation: 1.5,
+        padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 14, vertical: 9),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
 
   Widget _buildUploadResultsButton({bool isCompact = false}) {
     return ElevatedButton.icon(
