@@ -77,20 +77,41 @@ class ApiService {
   static Future<String?> getPersistentSetting(String key) async {
     String? local = _readFromStorage(key);
     if (currentTenantId != null) {
-      http.get(
-        Uri.parse("https://smartschool-web.onrender.com/api/settings/$key"),
-        headers: _headers,
-      ).then((response) {
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body);
-          if (body['value'] != null) {
-            String val = body['value'].toString();
-            _saveToStorage(key, val);
+      if (local == null || local.isEmpty) {
+        try {
+          final response = await http
+              .get(
+                Uri.parse("https://smartschool-web.onrender.com/api/settings/$key"),
+                headers: _headers,
+              )
+              .timeout(const Duration(seconds: 4));
+          if (response.statusCode == 200) {
+            final body = jsonDecode(response.body);
+            if (body['value'] != null) {
+              String val = body['value'].toString();
+              _saveToStorage(key, val);
+              return val;
+            }
           }
+        } catch (e) {
+          log("Error fetching setting from backend: $e");
         }
-      }).catchError((e) {
-        log("Error fetching setting from backend: $e");
-      });
+      } else {
+        http.get(
+          Uri.parse("https://smartschool-web.onrender.com/api/settings/$key"),
+          headers: _headers,
+        ).then((response) {
+          if (response.statusCode == 200) {
+            final body = jsonDecode(response.body);
+            if (body['value'] != null) {
+              String val = body['value'].toString();
+              _saveToStorage(key, val);
+            }
+          }
+        }).catchError((e) {
+          log("Error fetching setting from backend: $e");
+        });
+      }
     }
     return local;
   }

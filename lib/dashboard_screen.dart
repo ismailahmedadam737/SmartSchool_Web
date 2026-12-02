@@ -136,11 +136,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
           });
         }
       } else {
-        _loadDefaultSampleAnnouncements();
+        if (mounted) {
+          setState(() {
+            _announcements = [];
+          });
+        }
       }
     } catch (e) {
       debugPrint("Error loading saved announcements: $e");
-      _loadDefaultSampleAnnouncements();
+      if (mounted) {
+        setState(() {
+          _announcements = [];
+        });
+      }
     }
   }
 

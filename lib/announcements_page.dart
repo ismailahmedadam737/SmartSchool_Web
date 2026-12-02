@@ -63,11 +63,21 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
           ApiService.savePersistentSetting('school_announcements', jsonEncode(recent));
         }
       } else {
-        _loadDefaultSampleAnnouncements();
+        if (mounted) {
+          setState(() {
+            _announcements = [];
+            isLoading = false;
+          });
+        }
       }
     } catch (e) {
       debugPrint("Error loading announcements page: $e");
-      _loadDefaultSampleAnnouncements();
+      if (mounted) {
+        setState(() {
+          _announcements = [];
+          isLoading = false;
+        });
+      }
     }
   }
 
