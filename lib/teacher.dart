@@ -371,9 +371,24 @@ class _TeachersPageState extends State<TeachersPage> {
       ),
       child: ListTile(
         onTap: () => _showTeacherDetails(teacher),
-        leading: CircleAvatar(
-          backgroundColor: const Color(0xFFFF512F),
-          child: Text(teacher['name']![0], style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        leading: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 28,
+              child: Text(
+                "${index + 1}.",
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFFFF512F)),
+              ),
+            ),
+            CircleAvatar(
+              backgroundColor: const Color(0xFFFF512F),
+              child: Text(
+                (teacher['name'] != null && teacher['name']!.isNotEmpty) ? teacher['name']![0] : '?',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
         ),
         title: Text(teacher['name']!, style: const TextStyle(fontWeight: FontWeight.bold)),
         subtitle: Text("${teacher['district']} | ${teacher['phone']}"),

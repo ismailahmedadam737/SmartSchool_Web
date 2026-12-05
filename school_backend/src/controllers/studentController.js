@@ -36,7 +36,8 @@ exports.deleteStudent = async (req, res) => {
     try {
         const { id } = req.params;
         const tenantId = getTenantId(req);
-        const result = await StudentModel.deleteStudentById(id, tenantId); 
+        const name = req.query.name || req.body?.name;
+        const result = await StudentModel.deleteStudentById(id, tenantId, name); 
         if (result) {
             res.status(200).json({ message: "Student deleted successfully!" });
         } else {

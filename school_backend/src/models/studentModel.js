@@ -79,19 +79,28 @@ const StudentModel = {
   },
 
   // Tirtirista Ardayga (tenant-safe)
-  deleteStudentById: async (id, tenantId) => {
+  deleteStudentById: async (id, tenantId, name) => {
     const studentId = parseInt(id, 10);
-    if (isNaN(studentId)) return true;
-    let result;
-    if (tenantId) {
-      result = await pool.query(
-        'DELETE FROM students WHERE id = $1 AND (tenant_id = $2 OR tenant_id IS NULL)',
-        [studentId, tenantId]
-      );
-    } else {
-      result = await pool.query('DELETE FROM students WHERE id = $1', [studentId]);
+    let deletedCount = 0;
+    if (!isNaN(studentId) && studentId > 0) {
+      const result = tenantId
+        ? await pool.query(
+            'DELETE FROM students WHERE id = $1 AND (tenant_id = $2 OR tenant_id IS NULL)',
+            [studentId, tenantId]
+          )
+        : await pool.query('DELETE FROM students WHERE id = $1', [studentId]);
+      deletedCount = result.rowCount;
     }
-    return result.rowCount > 0;
+    if (deletedCount === 0 && name && name.trim().length > 0) {
+      const resultByName = tenantId
+        ? await pool.query(
+            'DELETE FROM students WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND (tenant_id = $2 OR tenant_id IS NULL)',
+            [name, tenantId]
+          )
+        : await pool.query('DELETE FROM students WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))', [name]);
+      deletedCount = resultByName.rowCount;
+    }
+    return deletedCount > 0;
   },
 
   // Cusboonaysiinta xogta ardayga (tenant-safe)

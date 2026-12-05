@@ -255,6 +255,13 @@ class _BusesPageState extends State<BusesPage> {
                   ),
                   child: Row(
                     children: [
+                      SizedBox(
+                        width: 28,
+                        child: Text(
+                          "${index + 1}.",
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.indigo),
+                        ),
+                      ),
                       // Magaca oo Popup-ka kicinaya marka la riixo
                       Expanded(
                         child: InkWell(

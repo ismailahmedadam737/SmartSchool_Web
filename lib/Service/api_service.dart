@@ -333,25 +333,36 @@ class ApiService {
     }
   }
 
-  static Future<bool> deleteStudent(String id) async {
-    _localStudents.removeWhere((s) => s.idString == id);
-    _cachedStudents?.removeWhere((s) => s.idString == id);
+  static Future<bool> deleteStudent(String id, {String? name}) async {
+    final normName = name?.trim().toLowerCase();
+    _localStudents.removeWhere((s) =>
+        (id.isNotEmpty && s.idString == id) ||
+        (normName != null && normName.isNotEmpty && s.name.trim().toLowerCase() == normName));
+    _cachedStudents?.removeWhere((s) =>
+        (id.isNotEmpty && s.idString == id) ||
+        (normName != null && normName.isNotEmpty && s.name.trim().toLowerCase() == normName));
     String? stored = _readFromStorage('local_students');
     if (stored != null && stored.isNotEmpty) {
       try {
         List<dynamic> list = jsonDecode(stored);
-        list.removeWhere((item) => item['id']?.toString() == id || item['_id']?.toString() == id);
+        list.removeWhere((item) {
+          final itemId = item['id']?.toString() ?? item['_id']?.toString() ?? '';
+          final itemName = item['name']?.toString().trim().toLowerCase() ?? '';
+          return (id.isNotEmpty && itemId == id) ||
+              (normName != null && normName.isNotEmpty && itemName == normName);
+        });
         _saveToStorage('local_students', jsonEncode(list));
       } catch (_) {}
     }
     try {
-      final response = await http.delete(
-        Uri.parse("$baseUrl/delete/$id"),
-        headers: _headers,
-      );
+      final safeId = id.isNotEmpty ? id : '0';
+      final uri = (name != null && name.trim().isNotEmpty)
+          ? Uri.parse("$baseUrl/delete/$safeId?name=${Uri.encodeComponent(name.trim())}")
+          : Uri.parse("$baseUrl/delete/$safeId");
+      final response = await http.delete(uri, headers: _headers);
       return response.statusCode == 200 || response.statusCode == 404;
     } catch (e) {
-      return true;
+      return false;
     }
   }
 

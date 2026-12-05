@@ -24,7 +24,8 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
   String? _selectedClass; 
   String? _viewingClass;   
   List<Map<String, String>> students = [];
-  bool _isSyncing = false; 
+  bool _isSyncing = false;
+  bool _sortAZ = false;
 
   @override
   void initState() {
@@ -275,12 +276,15 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
     );
   }
 
-  void _deleteStudentFromDb(String id) async {
+  void _deleteStudentFromDb(String id, {String? name}) async {
+    final normName = name?.trim().toLowerCase();
     setState(() {
       _isSyncing = true;
-      students.removeWhere((s) => s['id'] == id);
+      students.removeWhere((s) =>
+          (id.isNotEmpty && s['id'] == id) ||
+          (normName != null && normName.isNotEmpty && (s['name'] ?? '').trim().toLowerCase() == normName));
     });
-    bool isDeleted = await ApiService.deleteStudent(id);
+    bool isDeleted = await ApiService.deleteStudent(id, name: name);
     if (!mounted) return;
     if (isDeleted) {
       await _loadDataFromDatabase();
@@ -531,6 +535,38 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
               ),
             ),
             const SizedBox(width: 8),
+            Tooltip(
+              message: _sortAZ ? "Kala horreysii A-Z (Shidan)" : "U habeey A-Z",
+              child: InkWell(
+                onTap: () => setState(() => _sortAZ = !_sortAZ),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: _sortAZ ? const Color(0xFF6A11CB) : Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: _sortAZ ? const Color(0xFF6A11CB) : Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sort_by_alpha, size: 16, color: _sortAZ ? Colors.white : const Color(0xFF6A11CB)),
+                      const SizedBox(width: 4),
+                      Text(
+                        "A-Z",
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: _sortAZ ? Colors.white : const Color(0xFF6A11CB),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
             IconButton.filled(
               onPressed: _addNewClassDialog, 
               icon: const Icon(Icons.add),
@@ -635,6 +671,10 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
       }
     }
 
+    if (_sortAZ) {
+      filteredList.sort((a, b) => (a['name'] ?? '').trim().toLowerCase().compareTo((b['name'] ?? '').trim().toLowerCase()));
+    }
+
     if (filteredList.isEmpty) {
       return Center(
         child: Padding(
@@ -657,9 +697,24 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.grey.shade100)),
           child: ListTile(
             onTap: () => _showStudentDetails(student),
-            leading: CircleAvatar(
-              backgroundColor: const Color(0xFF6A11CB).withOpacity(0.1),
-              child: Text(student['name']![0], style: const TextStyle(color: Color(0xFF6A11CB), fontWeight: FontWeight.bold)),
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    "${index + 1}.",
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF6A11CB)),
+                  ),
+                ),
+                CircleAvatar(
+                  backgroundColor: const Color(0xFF6A11CB).withOpacity(0.1),
+                  child: Text(
+                    (student['name'] != null && student['name']!.isNotEmpty) ? student['name']![0] : '?',
+                    style: const TextStyle(color: Color(0xFF6A11CB), fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
             ),
             title: Text(student['name']!, style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
@@ -674,9 +729,7 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
                 IconButton(
                   icon: const Icon(Icons.delete_outline, color: Colors.red), 
                   onPressed: () {
-                    if (student['id'] != null) {
-                       _deleteStudentFromDb(student['id']!);
-                    }
+                    _deleteStudentFromDb(student['id'] ?? '', name: student['name']);
                   }
                 ),
               ],

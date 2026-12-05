@@ -196,9 +196,21 @@ class _UsersPageState extends State<UsersPage> {
                     margin: const EdgeInsets.symmetric(vertical: 6),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: roleColor.withOpacity(0.12), 
-                        child: Icon(Icons.person, color: roleColor),
+                      leading: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 28,
+                            child: Text(
+                              "${index + 1}.",
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: roleColor),
+                            ),
+                          ),
+                          CircleAvatar(
+                            backgroundColor: roleColor.withOpacity(0.12), 
+                            child: Icon(Icons.person, color: roleColor),
+                          ),
+                        ],
                       ),
                       title: Text(user['username'] ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.bold)),
                       subtitle: Row(
