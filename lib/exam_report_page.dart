@@ -450,6 +450,10 @@ class _ExamReportPageState extends State<ExamReportPage> {
                             ),
                             const SizedBox(height: 18),
 
+                            // 2B. ACADEMIC PERFORMANCE OVERVIEW
+                            _buildAcademicPerformanceOverview(students),
+                            const SizedBox(height: 18),
+
                             // 3. CLASS REPORT TABLES
                             ...classes.map((cls) {
                               final clsStudents = students
@@ -547,6 +551,426 @@ class _ExamReportPageState extends State<ExamReportPage> {
               fontSize: smallValue ? 13 : 18,
               fontWeight: FontWeight.bold,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  ({num obtained, int entries}) _computeExamScopeStats(
+    List<StudentModel> students,
+    List<String> examKeys,
+  ) {
+    num obtained = 0;
+    int entries = 0;
+    for (final s in students) {
+      final id = s.id ?? int.tryParse(s.idString) ?? 0;
+      final results = _resultsByStudentId[id];
+      if (results == null) continue;
+      for (final subj in widget.subjects) {
+        for (final r in results) {
+          final rType = (r['exam_type']?.toString() ?? '').trim().toLowerCase();
+          final rSubj = (r['subject']?.toString() ?? '').trim().toLowerCase();
+          if (rSubj == subj.trim().toLowerCase() &&
+              examKeys.any((k) => k.toLowerCase() == rType)) {
+            final val = r['score'];
+            if (val != null) {
+              final parsed = (val is num) ? val : num.tryParse(val.toString());
+              if (parsed != null) {
+                obtained += parsed;
+                entries++;
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+    return (obtained: obtained, entries: entries);
+  }
+
+  Widget _buildAcademicPerformanceOverview(List<StudentModel> students) {
+    final int subjectCount = widget.subjects.length;
+    final int studentCount = students.length;
+
+    final examSpecs = [
+      (
+        title: 'Monthly Exam',
+        weight: 10,
+        keys: ['Monthly Exam'],
+        color: const Color(0xFF1D4ED8),
+        bg: const Color(0xFFEFF6FF),
+        icon: Icons.calendar_today_rounded,
+      ),
+      (
+        title: 'Term 1',
+        weight: 40,
+        keys: ['Term 1'],
+        color: const Color(0xFF0F766E),
+        bg: const Color(0xFFF0FDFA),
+        icon: Icons.menu_book_rounded,
+      ),
+      (
+        title: 'Pre-Monthly',
+        weight: 10,
+        keys: ['Pre-Monthly', 'Pre-Final'],
+        color: const Color(0xFFD97706),
+        bg: const Color(0xFFFFFBEB),
+        icon: Icons.speed_rounded,
+      ),
+      (
+        title: 'Final Exam',
+        weight: 40,
+        keys: ['Final Exam'],
+        color: const Color(0xFF7E22CE),
+        bg: const Color(0xFFFAF5FF),
+        icon: Icons.emoji_events_rounded,
+      ),
+    ];
+
+    num overallObtained = 0;
+    bool anyExamCompleted = false;
+    final int overallMaxPerStudent = subjectCount * 100;
+    final int overallMaxScope = (studentCount > 0 ? studentCount : 1) * overallMaxPerStudent;
+
+    final List<Widget> examCards = [];
+    for (final spec in examSpecs) {
+      final stats = _computeExamScopeStats(students, spec.keys);
+      final int maxPerStudent = subjectCount * spec.weight;
+      final int maxScope = (studentCount > 0 ? studentCount : 1) * maxPerStudent;
+      final bool isCompleted = stats.entries > 0;
+      if (isCompleted) {
+        anyExamCompleted = true;
+        overallObtained += stats.obtained;
+      }
+
+      examCards.add(
+        _performanceExamCard(
+          title: spec.title,
+          weightPercent: spec.weight,
+          maxPerStudent: maxPerStudent,
+          maxScope: maxScope,
+          obtained: stats.obtained,
+          studentCount: studentCount,
+          isCompleted: isCompleted,
+          color: spec.color,
+          bg: spec.bg,
+          icon: spec.icon,
+        ),
+      );
+    }
+
+    final double overallRatio = (anyExamCompleted && overallMaxScope > 0)
+        ? (overallObtained / overallMaxScope).clamp(0.0, 1.0)
+        : 0.0;
+    final double overallPct = overallRatio * 100;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Section Header
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E3A8A).withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.analytics_rounded, color: Color(0xFF1E3A8A), size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Academic Performance Overview',
+                      style: TextStyle(
+                        color: Color(0xFF0F172A),
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      'Active Subjects: $subjectCount  •  Scope: ${selectedClass ?? "All Classes"} ($studentCount student${studentCount == 1 ? "" : "s"})',
+                      style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // Four Responsive Performance Cards
+          LayoutBuilder(
+            builder: (ctx, constraints) {
+              if (constraints.maxWidth >= 900) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: examCards
+                      .map((c) => Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 5),
+                              child: c,
+                            ),
+                          ))
+                      .toList(),
+                );
+              }
+              final double cardW = constraints.maxWidth >= 560
+                  ? (constraints.maxWidth - 12) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: examCards.map((c) => SizedBox(width: cardW, child: c)).toList(),
+              );
+            },
+          ),
+          const SizedBox(height: 14),
+
+          // OVERALL TOTAL SECTION
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF0F172A), Color(0xFF1E3A8A)],
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.summarize_rounded, color: Colors.white, size: 22),
+                        const SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'OVERALL TOTAL (100%)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            Text(
+                              'Max per student: $overallMaxPerStudent ($subjectCount subjects × 100)',
+                              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _overallStatPill(
+                          'OBTAINED MARKS',
+                          anyExamCompleted ? _formatNum(overallObtained) : 'PENDING',
+                          highlight: anyExamCompleted ? const Color(0xFF34D399) : Colors.amber.shade300,
+                        ),
+                        _overallStatPill(
+                          'MAX POSSIBLE MARKS',
+                          '$overallMaxScope',
+                          highlight: Colors.white,
+                        ),
+                        _overallStatPill(
+                          'PERCENTAGE',
+                          anyExamCompleted ? '${overallPct.toStringAsFixed(1)}%' : 'PENDING',
+                          highlight: anyExamCompleted ? const Color(0xFF38BDF8) : Colors.amber.shade300,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: overallRatio,
+                    minHeight: 8,
+                    backgroundColor: Colors.white.withOpacity(0.18),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      anyExamCompleted ? const Color(0xFF34D399) : Colors.amber.shade300,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _overallStatPill(String label, String value, {required Color highlight}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white.withOpacity(0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 2),
+          Text(value, style: TextStyle(color: highlight, fontSize: 14, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  Widget _performanceExamCard({
+    required String title,
+    required int weightPercent,
+    required int maxPerStudent,
+    required int maxScope,
+    required num obtained,
+    required int studentCount,
+    required bool isCompleted,
+    required Color color,
+    required Color bg,
+    required IconData icon,
+  }) {
+    final double ratio = (isCompleted && maxScope > 0) ? (obtained / maxScope).clamp(0.0, 1.0) : 0.0;
+    final double pct = ratio * 100;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.25)),
+        boxShadow: [
+          BoxShadow(color: color.withOpacity(0.06), blurRadius: 8, offset: const Offset(0, 3)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
+                child: Icon(icon, color: color, size: 18),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 13.5),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '$weightPercent%',
+                  style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('OBTAINED', style: TextStyle(color: Color(0xFF64748B), fontSize: 9.5, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 2),
+                  isCompleted
+                      ? Text(
+                          _formatNum(obtained),
+                          style: const TextStyle(color: Color(0xFF0F172A), fontSize: 17, fontWeight: FontWeight.bold),
+                        )
+                      : Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade50,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.amber.shade300),
+                          ),
+                          child: Text(
+                            'PENDING',
+                            style: TextStyle(color: Colors.amber.shade900, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Text('MAX MARKS', style: TextStyle(color: Color(0xFF64748B), fontSize: 9.5, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$maxScope',
+                    style: const TextStyle(color: Color(0xFF334155), fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Per student max: $maxPerStudent (${widget.subjects.length} × $weightPercent)',
+            style: const TextStyle(color: Color(0xFF64748B), fontSize: 10.5),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 6,
+                    backgroundColor: const Color(0xFFE2E8F0),
+                    valueColor: AlwaysStoppedAnimation<Color>(isCompleted ? color : Colors.amber.shade400),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                isCompleted ? '${pct.toStringAsFixed(1)}%' : 'PENDING',
+                style: TextStyle(
+                  color: isCompleted ? color : Colors.amber.shade900,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
         ],
       ),
