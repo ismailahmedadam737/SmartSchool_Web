@@ -20,7 +20,22 @@ const StudentModel = {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_students_tenant_id ON students(tenant_id)`).catch(() => {});
 
     const { name, phone, district, neighbor, class_name } = studentData;
-    const values = [name, phone, district, neighbor, class_name || studentData.class, tenantId || null];
+    const normalizedName = (name || '').trim().replace(/\s+/g, ' ');
+    if (normalizedName) {
+      const dupCheck = await pool.query(
+        tenantId
+          ? `SELECT id FROM students WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1) AND tenant_id = $2 LIMIT 1`
+          : `SELECT id FROM students WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1) LIMIT 1`,
+        tenantId ? [normalizedName, tenantId] : [normalizedName]
+      );
+      if (dupCheck.rows.length > 0) {
+        const dupErr = new Error('Ardeygani wuu diwaangashanyahay');
+        dupErr.statusCode = 409;
+        throw dupErr;
+      }
+    }
+
+    const values = [normalizedName || name, phone, district, neighbor, class_name || studentData.class, tenantId || null];
     let rows;
     try {
         const res = await pool.query(
@@ -65,14 +80,16 @@ const StudentModel = {
 
   // Tirtirista Ardayga (tenant-safe)
   deleteStudentById: async (id, tenantId) => {
+    const studentId = parseInt(id, 10);
+    if (isNaN(studentId)) return true;
     let result;
     if (tenantId) {
       result = await pool.query(
-        'DELETE FROM students WHERE id = $1 AND tenant_id = $2',
-        [id, tenantId]
+        'DELETE FROM students WHERE id = $1 AND (tenant_id = $2 OR tenant_id IS NULL)',
+        [studentId, tenantId]
       );
     } else {
-      result = await pool.query('DELETE FROM students WHERE id = $1', [id]);
+      result = await pool.query('DELETE FROM students WHERE id = $1', [studentId]);
     }
     return result.rowCount > 0;
   },

@@ -335,6 +335,7 @@ class ApiService {
 
   static Future<bool> deleteStudent(String id) async {
     _localStudents.removeWhere((s) => s.idString == id);
+    _cachedStudents.removeWhere((s) => s.idString == id);
     String? stored = _readFromStorage('local_students');
     if (stored != null && stored.isNotEmpty) {
       try {
@@ -344,8 +345,11 @@ class ApiService {
       } catch (_) {}
     }
     try {
-      final response = await http.delete(Uri.parse("$baseUrl/delete/$id"));
-      return response.statusCode == 200;
+      final response = await http.delete(
+        Uri.parse("$baseUrl/delete/$id"),
+        headers: _headers,
+      );
+      return response.statusCode == 200 || response.statusCode == 404;
     } catch (e) {
       return true;
     }

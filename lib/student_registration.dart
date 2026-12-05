@@ -164,6 +164,34 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
                      (_editingOriginalName != null && _editingOriginalName!.isNotEmpty);
     debugPrint("🔍 _saveStudent called | isEditing: $isEditing | editingStudentId: $_editingStudentId | oldName: $_editingOriginalName");
 
+    final String normNewName = name.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+    final bool isDuplicateName = students.any((s) {
+      final existingName = (s['name'] ?? '').toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (existingName != normNewName) return false;
+      if (isEditing) {
+        final sId = s['id'] ?? '';
+        if (_editingStudentId != null && _editingStudentId!.isNotEmpty && sId == _editingStudentId) {
+          return false;
+        }
+        if (_editingOriginalName != null &&
+            _editingOriginalName!.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim() == existingName) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (isDuplicateName) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("⚠️ Ardeygani wuu diwaangashanyahay!"),
+          backgroundColor: Colors.red,
+          duration: Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
     String currentId = _editingStudentId ?? '';
     if (isEditing && (currentId.isEmpty || currentId == 'null')) {
       final match = students.firstWhere(
@@ -248,7 +276,10 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
   }
 
   void _deleteStudentFromDb(String id) async {
-    setState(() => _isSyncing = true);
+    setState(() {
+      _isSyncing = true;
+      students.removeWhere((s) => s['id'] == id);
+    });
     bool isDeleted = await ApiService.deleteStudent(id);
     if (!mounted) return;
     if (isDeleted) {
@@ -258,6 +289,8 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
         const SnackBar(content: Text("✅ Ardayga waa la tirtiray"), backgroundColor: Colors.green),
       );
     } else {
+      await _loadDataFromDatabase();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("❌ Tirtirku ma suurtagalin!"), backgroundColor: Colors.red),
       );

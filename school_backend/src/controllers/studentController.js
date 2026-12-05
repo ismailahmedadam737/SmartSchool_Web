@@ -16,7 +16,7 @@ exports.createStudent = async (req, res) => {
             student: newStudent
         });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
 
@@ -27,7 +27,7 @@ exports.getStudents = async (req, res) => {
         const students = await StudentModel.getAllStudents(tenantId);
         res.status(200).json(students);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
 
@@ -43,7 +43,7 @@ exports.deleteStudent = async (req, res) => {
             res.status(404).json({ message: "Student not found!" });
         }
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
 
@@ -56,7 +56,7 @@ exports.getClasses = async (req, res) => {
         const classList = classes.map(c => ({ class_name: c }));
         res.status(200).json(classList);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
 
@@ -78,6 +78,6 @@ exports.updateStudent = async (req, res) => {
             res.status(404).json({ message: "Student not found!" });
         }
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
