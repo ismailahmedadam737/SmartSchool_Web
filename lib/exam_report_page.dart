@@ -1732,7 +1732,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
             child: Container(
-              constraints: const BoxConstraints(maxWidth: 780),
+              constraints: const BoxConstraints(maxWidth: 880),
               color: const Color(0xFFF1F5F9),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1825,33 +1825,33 @@ class _ExamReportPageState extends State<ExamReportPage> {
                   // Printable Paper Preview matching the 2 uploaded photos 100%
                   Flexible(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(18),
                       child: Container(
-                        padding: const EdgeInsets.all(22),
+                        padding: const EdgeInsets.all(28),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          border: Border.all(color: Colors.grey.shade400, width: 1.2),
+                          border: Border.all(color: const Color(0xFF94A3B8), width: 2.0),
                           boxShadow: [
-                            BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 12, offset: const Offset(0, 4)),
+                            BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 14, offset: const Offset(0, 4)),
                           ],
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // Top Header: School Logo | School Name | Student Photo Box
+                            // Top Header: Left School Logo | School Name | Right School Logo
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                // School Logo
+                                // Left School Logo
                                 GestureDetector(
                                   onTap: () => _pickSchoolLogo(onUpdated: () => setDlgState(() {})),
                                   child: Container(
-                                    width: 72,
-                                    height: 72,
+                                    width: 88,
+                                    height: 88,
                                     decoration: BoxDecoration(
-                                      border: Border.all(color: Colors.grey.shade300),
+                                      border: _schoolLogoBytes == null ? Border.all(color: Colors.grey.shade300) : null,
                                       borderRadius: BorderRadius.circular(6),
-                                      color: Colors.grey.shade50,
+                                      color: _schoolLogoBytes == null ? Colors.grey.shade50 : Colors.transparent,
                                     ),
                                     child: _schoolLogoBytes != null
                                         ? ClipRRect(
@@ -1861,13 +1861,13 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                         : const Column(
                                             mainAxisAlignment: MainAxisAlignment.center,
                                             children: [
-                                              Icon(Icons.add_photo_alternate_outlined, size: 22, color: Colors.grey),
-                                              Text('LOGO', style: TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold)),
+                                              Icon(Icons.add_photo_alternate_outlined, size: 24, color: Colors.grey),
+                                              Text('LOGO 1', style: TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold)),
                                             ],
                                           ),
                                   ),
                                 ),
-                                const SizedBox(width: 12),
+                                const SizedBox(width: 14),
                                 // School Name
                                 Expanded(
                                   child: Column(
@@ -1876,43 +1876,55 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                         schoolName.toUpperCase(),
                                         textAlign: TextAlign.center,
                                         style: const TextStyle(
-                                          fontSize: 18,
+                                          fontSize: 22,
                                           fontWeight: FontWeight.bold,
                                           color: Color(0xFF1E293B),
-                                          letterSpacing: 0.8,
+                                          letterSpacing: 1.0,
                                         ),
                                       ),
-                                      const SizedBox(height: 3),
+                                      const SizedBox(height: 4),
                                       const Text(
                                         'Region: Maroodijeex | District: Hargaysa | Official Examination Office',
                                         textAlign: TextAlign.center,
-                                        style: TextStyle(fontSize: 10.5, color: Color(0xFF475569)),
+                                        style: TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
                                       ),
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 12),
-                                // Student Photo Box
-                                Container(
-                                  width: 68,
-                                  height: 76,
-                                  decoration: BoxDecoration(
-                                    border: Border.all(color: Colors.black54, width: 1),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: const Text(
-                                    'PHOTO',
-                                    style: TextStyle(fontSize: 9, color: Colors.grey),
+                                const SizedBox(width: 14),
+                                // Right School Logo
+                                GestureDetector(
+                                  onTap: () => _pickSchoolLogo(onUpdated: () => setDlgState(() {})),
+                                  child: Container(
+                                    width: 88,
+                                    height: 88,
+                                    decoration: BoxDecoration(
+                                      border: _schoolLogoBytes == null ? Border.all(color: Colors.grey.shade300) : null,
+                                      borderRadius: BorderRadius.circular(6),
+                                      color: _schoolLogoBytes == null ? Colors.grey.shade50 : Colors.transparent,
+                                    ),
+                                    child: _schoolLogoBytes != null
+                                        ? ClipRRect(
+                                            borderRadius: BorderRadius.circular(5),
+                                            child: Image.memory(_schoolLogoBytes!, fit: BoxFit.contain),
+                                          )
+                                        : const Column(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(Icons.add_photo_alternate_outlined, size: 24, color: Colors.grey),
+                                              Text('LOGO 2', style: TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold)),
+                                            ],
+                                          ),
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 12),
 
                             // Centered EXAMINATION REPORT Dark Bar + Date
                             Center(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 5),
+                                padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFF334155),
                                   borderRadius: BorderRadius.circular(2),
@@ -1921,9 +1933,9 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                   'EXAMINATION REPORT',
                                   style: TextStyle(
                                     color: Colors.white,
-                                    fontSize: 13,
+                                    fontSize: 15,
                                     fontWeight: FontWeight.bold,
-                                    letterSpacing: 1.5,
+                                    letterSpacing: 1.8,
                                   ),
                                 ),
                               ),
@@ -2125,13 +2137,13 @@ class _ExamReportPageState extends State<ExamReportPage> {
   Widget _paperCell(String text, {bool bold = false, Alignment align = Alignment.centerLeft, Color? bg}) {
     return Container(
       color: bg,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
       alignment: align,
       child: Text(
         text,
         textAlign: align == Alignment.center ? TextAlign.center : TextAlign.left,
         style: TextStyle(
-          fontSize: 10.5,
+          fontSize: 12,
           fontWeight: bold ? FontWeight.bold : FontWeight.normal,
           color: Colors.black87,
         ),
@@ -2164,76 +2176,80 @@ class _ExamReportPageState extends State<ExamReportPage> {
     pdf.addPage(
       pw.Page(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(24),
+        margin: const pw.EdgeInsets.all(18),
         build: (context) => pw.Container(
-          padding: const pw.EdgeInsets.all(16),
+          padding: const pw.EdgeInsets.all(20),
           decoration: pw.BoxDecoration(
-            border: pw.Border.all(color: PdfColors.grey600, width: 1.2),
+            border: pw.Border.all(color: PdfColor.fromHex('#64748B'), width: 2.0),
           ),
           child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             children: [
-              // Header: Logo | School Name | Photo Box
+              // Header: Left School Logo | School Name | Right School Logo
               pw.Row(
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
                   pw.Container(
-                    width: 64,
-                    height: 64,
-                    decoration: pw.BoxDecoration(
-                      border: pw.Border.all(color: PdfColors.grey400, width: 0.6),
-                    ),
+                    width: 76,
+                    height: 76,
+                    decoration: logoImg == null
+                        ? pw.BoxDecoration(border: pw.Border.all(color: PdfColors.grey400, width: 0.6))
+                        : null,
                     alignment: pw.Alignment.center,
                     child: logoImg != null
                         ? pw.Image(logoImg, fit: pw.BoxFit.contain)
-                        : pw.Text('LOGO', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+                        : pw.Text('LOGO 1', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
                   ),
-                  pw.SizedBox(width: 10),
+                  pw.SizedBox(width: 12),
                   pw.Expanded(
                     child: pw.Column(
                       children: [
                         pw.Text(
                           schoolName.toUpperCase(),
                           textAlign: pw.TextAlign.center,
-                          style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: darkBar),
+                          style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: darkBar),
                         ),
-                        pw.SizedBox(height: 3),
+                        pw.SizedBox(height: 4),
                         pw.Text(
                           'Region: Maroodijeex | District: Hargaysa | Official Examination Office',
                           textAlign: pw.TextAlign.center,
-                          style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+                          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
                         ),
                       ],
                     ),
                   ),
-                  pw.SizedBox(width: 10),
+                  pw.SizedBox(width: 12),
                   pw.Container(
-                    width: 60,
-                    height: 68,
-                    decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfColors.black, width: 0.8)),
+                    width: 76,
+                    height: 76,
+                    decoration: logoImg == null
+                        ? pw.BoxDecoration(border: pw.Border.all(color: PdfColors.grey400, width: 0.6))
+                        : null,
                     alignment: pw.Alignment.center,
-                    child: pw.Text('PHOTO', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey500)),
+                    child: logoImg != null
+                        ? pw.Image(logoImg, fit: pw.BoxFit.contain)
+                        : pw.Text('LOGO 2', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey600)),
                   ),
                 ],
               ),
-              pw.SizedBox(height: 10),
+              pw.SizedBox(height: 12),
 
               // EXAMINATION REPORT banner
               pw.Center(
                 child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 28, vertical: 5),
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 36, vertical: 6),
                   color: darkBar,
                   child: pw.Text(
                     'EXAMINATION REPORT',
-                    style: pw.TextStyle(color: PdfColors.white, fontSize: 12, fontWeight: pw.FontWeight.bold),
+                    style: pw.TextStyle(color: PdfColors.white, fontSize: 14, fontWeight: pw.FontWeight.bold),
                   ),
                 ),
               ),
               pw.Align(
                 alignment: pw.Alignment.centerRight,
                 child: pw.Padding(
-                  padding: const pw.EdgeInsets.only(top: 4, bottom: 8),
-                  child: pw.Text('Date: $dateStr', style: const pw.TextStyle(fontSize: 9)),
+                  padding: const pw.EdgeInsets.only(top: 5, bottom: 10),
+                  child: pw.Text('Date: $dateStr', style: const pw.TextStyle(fontSize: 10)),
                 ),
               ),
 
@@ -2418,13 +2434,13 @@ class _ExamReportPageState extends State<ExamReportPage> {
   pw.Widget _pdfPaperCell(String text, {bool bold = false, pw.Alignment align = pw.Alignment.centerLeft, PdfColor? bg}) {
     return pw.Container(
       color: bg,
-      padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 6.5),
       alignment: align,
       child: pw.Text(
         text,
         textAlign: align == pw.Alignment.center ? pw.TextAlign.center : pw.TextAlign.left,
         style: pw.TextStyle(
-          fontSize: 8.5,
+          fontSize: 10.5,
           fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
         ),
       ),
