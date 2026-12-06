@@ -385,6 +385,27 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, int>> getClassAbsentCounts(String className) async {
+    final Map<String, int> map = {};
+    try {
+      final uri = Uri.parse("$attendanceUrl/report/monthly?class_name=${Uri.encodeComponent(className)}");
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        final List<dynamic> rows = jsonDecode(response.body);
+        for (final row in rows) {
+          final name = (row['student_name'] ?? '').toString().replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+          final absents = int.tryParse((row['absent_days'] ?? '0').toString()) ?? 0;
+          if (name.isNotEmpty) {
+            map[name] = absents;
+          }
+        }
+      }
+    } catch (e) {
+      log("Error fetching class absent counts: $e");
+    }
+    return map;
+  }
+
   static Future<bool> registerTeacher(Map<String, String> teacher) async {
     _localTeachers.removeWhere((t) => t['name'] == teacher['name'] && t['phone'] == teacher['phone']);
     _localTeachers.insert(0, teacher);

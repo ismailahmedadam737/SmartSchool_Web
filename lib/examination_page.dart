@@ -683,9 +683,11 @@ pw.Text(
     return LayoutBuilder(
       builder: (context, constraints) {
         final bool isMobile = constraints.maxWidth < 600;
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.start,
+        return Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
           children: [
             Text(
               "Exam Management",
@@ -719,14 +721,14 @@ pw.Text(
                     ),
                   ),
                 ] else ...[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: isMobile ? 6 : 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (isTeacherView) ...[
                         _buildExamReportButton(isCompact: isMobile),
-                        SizedBox(width: isMobile ? 4 : 8),
                         _buildUploadResultsButton(isCompact: isMobile),
-                        SizedBox(width: isMobile ? 4 : 8),
                         Tooltip(
                           message: "Kudar Maado Cusub (+ Subject)",
                           child: InkWell(
@@ -743,13 +745,11 @@ pw.Text(
                             ),
                           ),
                         ),
-                        SizedBox(width: isMobile ? 2 : 4),
                         IconButton(
                           icon: const Icon(Icons.settings, color: Colors.grey), 
                           onPressed: _showSettings
                         ),
                       ],
-                      SizedBox(width: isMobile ? 4 : 10),
                       ToggleButtons(
                         isSelected: [isTeacherView, !isTeacherView],
                         onPressed: (index) => setState(() {
@@ -761,8 +761,8 @@ pw.Text(
                         fillColor: Colors.black,
                         selectedColor: Colors.white,
                         children: [
-                          Padding(padding: EdgeInsets.symmetric(horizontal: isMobile ? 8 : 20), child: const Text("Teacher")),
-                          Padding(padding: EdgeInsets.symmetric(horizontal: isMobile ? 8 : 20), child: const Text("Student"))
+                          Padding(padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 20), child: const Text("Teacher")),
+                          Padding(padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 20), child: const Text("Student"))
                         ],
                       ),
                     ],
@@ -936,22 +936,39 @@ pw.Text(
 
     return Column(
       children: [
-        Row(children: [
-          IconButton(onPressed: () => setState(() {
-            selectedClass = null;
-            studentSearchQuery = '';
-            _studentSearchController.clear();
-          }), icon: const Icon(Icons.arrow_back_ios)),
-          Text("Students $selectedClass", style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const Spacer(),
-          if(isTeacherView && !isUserRole) ...[
-            _buildExamReportButton(),
-            const SizedBox(width: 8),
-            _buildUploadResultsButton(),
-            const SizedBox(width: 8),
-            _buildExamTypeDropdown(),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  onPressed: () => setState(() {
+                    selectedClass = null;
+                    studentSearchQuery = '';
+                    _studentSearchController.clear();
+                  }),
+                  icon: const Icon(Icons.arrow_back_ios),
+                ),
+                Text("Students $selectedClass", style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            if (isTeacherView && !isUserRole)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _buildExamReportButton(),
+                  _buildUploadResultsButton(),
+                  _buildExamTypeDropdown(),
+                ],
+              ),
           ],
-        ]),
+        ),
         const SizedBox(height: 10),
         // Search bar for class student list
         Container(
@@ -1048,17 +1065,32 @@ pw.Text(
             borderRadius: BorderRadius.circular(20),
             boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10)],
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              IconButton(
-                onPressed: () => setState(() => selectedStudent = null),
-                icon: const Icon(Icons.arrow_back_ios),
-              ),
-              Column(
+              Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(selectedStudent!.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.indigo)),
-                  Text("$selectedExamType - Max: $maxAllowed", style: const TextStyle(color: Colors.grey)),
+                  IconButton(
+                    onPressed: () => setState(() => selectedStudent = null),
+                    icon: const Icon(Icons.arrow_back_ios),
+                  ),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          selectedStudent!.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.indigo),
+                        ),
+                        Text("$selectedExamType - Max: $maxAllowed", style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                      ],
+                    ),
+                  ),
                 ],
               ),
               Row(
@@ -1221,7 +1253,7 @@ pw.Text(
 
   Widget _buildStudentView() {
     int maxPerSubject = examMaxMarks[selectedExamType] ?? 10;
-    int examTotalMax = maxPerSubject * 7; 
+    int examTotalMax = maxPerSubject * (subjects.isNotEmpty ? subjects.length : 7); 
     num currentTotalKept = _calculateCurrentExamTotal();
 
     List<Map<String, dynamic>> displaySubjectList = subjects.map((subj) {
@@ -1305,6 +1337,38 @@ pw.Text(
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  // Exam Type Selector for Students (Monthly Exam, Term 1, Pre-Final, Final Exam)
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: examTypes.map((type) {
+                        final bool isSelected = selectedExamType == type;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(
+                              type,
+                              style: TextStyle(
+                                fontSize: isMobile ? 11.5 : 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: isSelected ? Colors.white : const Color(0xFF1E3A8A),
+                              ),
+                            ),
+                            selected: isSelected,
+                            selectedColor: const Color(0xFF1E3A8A),
+                            backgroundColor: Colors.indigo.shade50,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                            onSelected: (_) {
+                              setState(() {
+                                selectedExamType = type;
+                              });
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   // Total Score Badge with Dynamic Status Color
@@ -1471,7 +1535,7 @@ pw.Text(
 
   void _showStudentResultPopupDialog(StudentModel student) {
     int maxPerSubject = examMaxMarks[selectedExamType] ?? 10;
-    int examTotalMax = maxPerSubject * 7;
+    int examTotalMax = maxPerSubject * (subjects.isNotEmpty ? subjects.length : 7);
     num currentTotal = _calculateCurrentExamTotal();
     double percentage = examTotalMax > 0 ? (currentTotal / examTotalMax) : 0.0;
 
@@ -1510,7 +1574,7 @@ pw.Text(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         elevation: 10,
         child: Container(
-          width: 380,
+          constraints: const BoxConstraints(maxWidth: 380),
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
             color: Colors.white,

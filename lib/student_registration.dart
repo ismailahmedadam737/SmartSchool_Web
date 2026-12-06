@@ -485,93 +485,98 @@ class _RegistrationScreenState extends State<StudentRegistrationPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 10,
           children: [
-            const Expanded(
-              child: Text(
-                "Dooro Fasal si aad u aragto Ardayda", 
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1A237E)),
-                overflow: TextOverflow.ellipsis,
-              ),
+            const Text(
+              "Dooro Fasal si aad u aragto Ardayda", 
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1A237E)),
             ),
-            const SizedBox(width: 12),
-            // Searching ardayda (Top Right - ku ag yaal + Button)
-            SizedBox(
-              width: isDesktop ? 250 : 180,
-              height: 40,
-              child: TextField(
-                controller: _searchStudentController,
-                onChanged: (_) => setState(() {}),
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: "Raadi arday...",
-                  hintStyle: const TextStyle(fontSize: 13, color: Colors.grey),
-                  prefixIcon: const Icon(Icons.search, size: 18, color: Color(0xFF6A11CB)),
-                  suffixIcon: _searchStudentController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear, size: 16, color: Colors.grey),
-                          onPressed: () {
-                            _searchStudentController.clear();
-                            setState(() {});
-                          },
-                        )
-                      : null,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                  filled: true,
-                  fillColor: Colors.white,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Color(0xFF6A11CB), width: 1.5),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Tooltip(
-              message: _sortAZ ? "Kala horreysii A-Z (Shidan)" : "U habeey A-Z",
-              child: InkWell(
-                onTap: () => setState(() => _sortAZ = !_sortAZ),
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Searching ardayda (Top Right - ku ag yaal + Button)
+                SizedBox(
+                  width: isDesktop ? 250 : 170,
                   height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: _sortAZ ? const Color(0xFF6A11CB) : Colors.white,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: _sortAZ ? const Color(0xFF6A11CB) : Colors.grey.shade300),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.sort_by_alpha, size: 16, color: _sortAZ ? Colors.white : const Color(0xFF6A11CB)),
-                      const SizedBox(width: 4),
-                      Text(
-                        "A-Z",
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: _sortAZ ? Colors.white : const Color(0xFF6A11CB),
-                        ),
+                  child: TextField(
+                    controller: _searchStudentController,
+                    onChanged: (_) => setState(() {}),
+                    style: const TextStyle(fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: "Raadi arday...",
+                      hintStyle: const TextStyle(fontSize: 13, color: Colors.grey),
+                      prefixIcon: const Icon(Icons.search, size: 18, color: Color(0xFF6A11CB)),
+                      suffixIcon: _searchStudentController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 16, color: Colors.grey),
+                              onPressed: () {
+                                _searchStudentController.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      filled: true,
+                      fillColor: Colors.white,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
                       ),
-                    ],
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Color(0xFF6A11CB), width: 1.5),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: _addNewClassDialog, 
-              icon: const Icon(Icons.add),
-              style: IconButton.styleFrom(backgroundColor: const Color(0xFF6A11CB)),
-              tooltip: "Add New Class",
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: _sortAZ ? "Kala horreysii A-Z (Shidan)" : "U habeey A-Z",
+                  child: InkWell(
+                    onTap: () => setState(() => _sortAZ = !_sortAZ),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: _sortAZ ? const Color(0xFF6A11CB) : Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: _sortAZ ? const Color(0xFF6A11CB) : Colors.grey.shade300),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.sort_by_alpha, size: 16, color: _sortAZ ? Colors.white : const Color(0xFF6A11CB)),
+                          const SizedBox(width: 4),
+                          Text(
+                            "A-Z",
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: _sortAZ ? Colors.white : const Color(0xFF6A11CB),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _addNewClassDialog, 
+                  icon: const Icon(Icons.add),
+                  style: IconButton.styleFrom(backgroundColor: const Color(0xFF6A11CB)),
+                  tooltip: "Add New Class",
+                ),
+              ],
             ),
           ],
         ),

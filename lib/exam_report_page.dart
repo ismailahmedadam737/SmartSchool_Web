@@ -40,9 +40,14 @@ class _ExamReportPageState extends State<ExamReportPage> {
   bool sortByTotalDesc = false;
   String searchQuery = '';
   Uint8List? _schoolLogoBytes;
+  String _principalName = '';
+  String _headOfExamsName = '';
+  String _schoolEmail = '';
 
   // studentId -> List<Map<String, dynamic>> of exam results
   final Map<int, List<Map<String, dynamic>>> _resultsByStudentId = {};
+  // className.toLowerCase() -> (studentName.toLowerCase() -> absentDays)
+  final Map<String, Map<String, int>> _absentCountsByClass = {};
 
   @override
   void initState() {
@@ -58,12 +63,46 @@ class _ExamReportPageState extends State<ExamReportPage> {
   Future<void> _loadSchoolLogo() async {
     try {
       final saved = await ApiService.getPersistentSetting('school_logo_base64');
-      if (saved != null && saved.isNotEmpty && mounted) {
+      final savedPrincipal = await ApiService.getPersistentSetting('school_principal_name');
+      final savedHeadExams = await ApiService.getPersistentSetting('school_head_of_exams_name');
+      final savedEmail = await ApiService.getPersistentSetting('school_report_email');
+      if (mounted) {
         setState(() {
-          _schoolLogoBytes = base64Decode(saved);
+          if (saved != null && saved.isNotEmpty) {
+            _schoolLogoBytes = base64Decode(saved);
+          }
+          if (savedPrincipal != null) _principalName = savedPrincipal;
+          if (savedHeadExams != null) _headOfExamsName = savedHeadExams;
+          if (savedEmail != null) _schoolEmail = savedEmail;
         });
       }
     } catch (_) {}
+  }
+
+  String _gradeWord(String className) {
+    final trimmed = className.trim().toUpperCase();
+    final match = RegExp(r'^(\d+)').firstMatch(trimmed);
+    if (match != null) {
+      final num = int.tryParse(match.group(1)!);
+      const words = {
+        1: 'First Grade',
+        2: 'Second Grade',
+        3: 'Third Grade',
+        4: 'Fourth Grade',
+        5: 'Fifth Grade',
+        6: 'Sixth Grade',
+        7: 'Seventh Grade',
+        8: 'Eighth Grade',
+        9: 'Ninth Grade',
+        10: 'Tenth Grade',
+        11: 'Eleventh Grade',
+        12: 'Twelfth Grade',
+      };
+      if (num != null && words.containsKey(num)) {
+        return words[num]!;
+      }
+    }
+    return className;
   }
 
   Future<void> _pickSchoolLogo({VoidCallback? onUpdated}) async {
@@ -1708,12 +1747,37 @@ class _ExamReportPageState extends State<ExamReportPage> {
     return 1;
   }
 
-  void _showIndividualStudentReportDialog(
+  Future<void> _showIndividualStudentReportDialog(
     StudentModel student,
     List<StudentModel> classStudents,
     String schoolName,
-  ) {
+  ) async {
     String selectedTerm = examType1;
+    final String sIdKey = student.id?.toString() ?? student.idString;
+    final String classKey = student.className.trim().toLowerCase();
+
+    // Load absents from Attendance if not yet cached for this class
+    if (!_absentCountsByClass.containsKey(classKey)) {
+      _absentCountsByClass[classKey] = await ApiService.getClassAbsentCounts(student.className);
+    }
+    final String normStudentName = student.name.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+    final int absentCount = _absentCountsByClass[classKey]?[normStudentName] ?? 0;
+
+    // Load saved Section & Assignments for this student
+    final String savedSection = await ApiService.getPersistentSetting('student_section_$sIdKey') ?? '';
+    final String savedAssignments = await ApiService.getPersistentSetting('student_assignments_$sIdKey') ?? 'A';
+
+    final sectionCtrl = TextEditingController(
+      text: savedSection.isNotEmpty
+          ? savedSection
+          : (student.neighbor.isNotEmpty ? student.neighbor : student.district),
+    );
+    final principalCtrl = TextEditingController(text: _principalName);
+    final headOfExamsCtrl = TextEditingController(text: _headOfExamsName);
+    final emailCtrl = TextEditingController(text: _schoolEmail);
+    final assignmentsCtrl = TextEditingController(text: savedAssignments.isNotEmpty ? savedAssignments : 'A');
+
+    if (!mounted) return;
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -1797,12 +1861,28 @@ class _ExamReportPageState extends State<ExamReportPage> {
                             ),
                             const SizedBox(width: 8),
                             ElevatedButton.icon(
-                              onPressed: () => _printIndividualStudentPdf(
-                                student: student,
-                                classStudents: classStudents,
-                                schoolName: schoolName,
-                                selectedTerm: selectedTerm,
-                              ),
+                              onPressed: () {
+                                _principalName = principalCtrl.text.trim();
+                                _headOfExamsName = headOfExamsCtrl.text.trim();
+                                _schoolEmail = emailCtrl.text.trim();
+                                ApiService.savePersistentSetting('school_principal_name', _principalName);
+                                ApiService.savePersistentSetting('school_head_of_exams_name', _headOfExamsName);
+                                ApiService.savePersistentSetting('school_report_email', _schoolEmail);
+                                ApiService.savePersistentSetting('student_section_$sIdKey', sectionCtrl.text.trim());
+                                ApiService.savePersistentSetting('student_assignments_$sIdKey', assignmentsCtrl.text.trim());
+                                _printIndividualStudentPdf(
+                                  student: student,
+                                  classStudents: classStudents,
+                                  schoolName: schoolName,
+                                  selectedTerm: selectedTerm,
+                                  sectionText: sectionCtrl.text.trim(),
+                                  principalName: _principalName,
+                                  headOfExamsName: _headOfExamsName,
+                                  schoolEmail: _schoolEmail,
+                                  absentCount: absentCount,
+                                  assignmentsText: assignmentsCtrl.text.trim().isEmpty ? 'A' : assignmentsCtrl.text.trim(),
+                                );
+                              },
                               icon: const Icon(Icons.print, size: 16),
                               label: const Text('Print / PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                               style: ElevatedButton.styleFrom(
@@ -1817,6 +1897,113 @@ class _ExamReportPageState extends State<ExamReportPage> {
                               icon: const Icon(Icons.close, color: Colors.white70, size: 20),
                             ),
                           ],
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Manual Edit Strip (Section, Principal Name, Head of Exams, Email, Assignments)
+                  Container(
+                    width: double.infinity,
+                    color: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 130,
+                          height: 36,
+                          child: TextField(
+                            controller: sectionCtrl,
+                            onChanged: (v) {
+                              ApiService.savePersistentSetting('student_section_$sIdKey', v.trim());
+                              setDlgState(() {});
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              labelText: 'Section',
+                              labelStyle: const TextStyle(fontSize: 11),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 175,
+                          height: 36,
+                          child: TextField(
+                            controller: headOfExamsCtrl,
+                            onChanged: (v) {
+                              _headOfExamsName = v.trim();
+                              ApiService.savePersistentSetting('school_head_of_exams_name', _headOfExamsName);
+                              setDlgState(() {});
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              labelText: 'Head of Exams',
+                              labelStyle: const TextStyle(fontSize: 11),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 175,
+                          height: 36,
+                          child: TextField(
+                            controller: principalCtrl,
+                            onChanged: (v) {
+                              _principalName = v.trim();
+                              ApiService.savePersistentSetting('school_principal_name', _principalName);
+                              setDlgState(() {});
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              labelText: 'Magaca Maamulaha',
+                              labelStyle: const TextStyle(fontSize: 11),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 185,
+                          height: 36,
+                          child: TextField(
+                            controller: emailCtrl,
+                            onChanged: (v) {
+                              _schoolEmail = v.trim();
+                              ApiService.savePersistentSetting('school_report_email', _schoolEmail);
+                              setDlgState(() {});
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              labelText: 'Email-ka Iskuulka',
+                              labelStyle: const TextStyle(fontSize: 11),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 110,
+                          height: 36,
+                          child: TextField(
+                            controller: assignmentsCtrl,
+                            onChanged: (v) {
+                              ApiService.savePersistentSetting('student_assignments_$sIdKey', v.trim());
+                              setDlgState(() {});
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              labelText: 'Assignments',
+                              labelStyle: const TextStyle(fontSize: 11),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -1868,7 +2055,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                   ),
                                 ),
                                 const SizedBox(width: 14),
-                                // School Name
+                                // School Name (Slightly smaller bold header)
                                 Expanded(
                                   child: Column(
                                     children: [
@@ -1880,14 +2067,28 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                           fontWeight: FontWeight.bold,
                                           color: Color(0xFF1E293B),
                                           letterSpacing: 1.0,
+                                          height: 1.15,
                                         ),
                                       ),
                                       const SizedBox(height: 4),
                                       const Text(
                                         'Region: Maroodijeex | District: Hargaysa | Official Examination Office',
                                         textAlign: TextAlign.center,
-                                        style: TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                                        style: TextStyle(fontSize: 11.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
                                       ),
+                                      if (emailCtrl.text.trim().isNotEmpty) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          emailCtrl.text.trim(),
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            color: Color(0xFF1E3A8A),
+                                            fontWeight: FontWeight.w600,
+                                            decoration: TextDecoration.underline,
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -1951,43 +2152,80 @@ class _ExamReportPageState extends State<ExamReportPage> {
                               ),
                             ),
 
-                            // 3-Row Student Info Table
-                            Table(
-                              border: TableBorder.all(color: Colors.black87, width: 0.8),
-                              columnWidths: const {
-                                0: FlexColumnWidth(1.4),
-                                1: FlexColumnWidth(1.5),
-                                2: FlexColumnWidth(1.2),
-                                3: FlexColumnWidth(1.4),
-                                4: FlexColumnWidth(1.5),
-                                5: FlexColumnWidth(1.6),
-                              },
-                              children: [
-                                TableRow(children: [
-                                  _paperCell('Student ID No.', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.id?.toString() ?? student.idString),
-                                  _paperCell('Grade', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.className),
-                                  _paperCell('Academic Year', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(acadYear),
-                                ]),
-                                TableRow(children: [
-                                  _paperCell('Name', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.name, bold: true),
-                                  _paperCell('Phone', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.phone),
-                                  _paperCell('Academic Term', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(selectedTerm, bold: true),
-                                ]),
-                                TableRow(children: [
-                                  _paperCell('Class', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.className),
-                                  _paperCell('Shift', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell('Morning'),
-                                  _paperCell('Section', bold: true, bg: const Color(0xFFF1F5F9)),
-                                  _paperCell(student.neighbor.isNotEmpty ? student.neighbor : student.district),
-                                ]),
-                              ],
+                            // 3-Row Student Info Table (100% matching photo: no Phone column, merged Name row, Grade word vs Class code)
+                            Container(
+                              decoration: BoxDecoration(border: Border.all(color: Colors.black87, width: 0.9)),
+                              child: Column(
+                                children: [
+                                  Table(
+                                    border: const TableBorder(
+                                      verticalInside: BorderSide(color: Colors.black87, width: 0.8),
+                                      bottom: BorderSide(color: Colors.black87, width: 0.8),
+                                    ),
+                                    columnWidths: const {
+                                      0: FlexColumnWidth(1.4),
+                                      1: FlexColumnWidth(1.4),
+                                      2: FlexColumnWidth(1.0),
+                                      3: FlexColumnWidth(1.5),
+                                      4: FlexColumnWidth(1.5),
+                                      5: FlexColumnWidth(1.5),
+                                    },
+                                    children: [
+                                      TableRow(children: [
+                                        _paperCell('Student ID No.', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(student.id?.toString() ?? student.idString),
+                                        _paperCell('Grade', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(_gradeWord(student.className), bold: true),
+                                        _paperCell('Academic Year', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(acadYear),
+                                      ]),
+                                    ],
+                                  ),
+                                  Table(
+                                    border: const TableBorder(
+                                      verticalInside: BorderSide(color: Colors.black87, width: 0.8),
+                                      bottom: BorderSide(color: Colors.black87, width: 0.8),
+                                    ),
+                                    columnWidths: const {
+                                      0: FlexColumnWidth(1.4),
+                                      1: FlexColumnWidth(3.9),
+                                      2: FlexColumnWidth(1.5),
+                                      3: FlexColumnWidth(1.5),
+                                    },
+                                    children: [
+                                      TableRow(children: [
+                                        _paperCell('Name', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(student.name, bold: true),
+                                        _paperCell('Academic Term', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(selectedTerm, bold: true),
+                                      ]),
+                                    ],
+                                  ),
+                                  Table(
+                                    border: const TableBorder(
+                                      verticalInside: BorderSide(color: Colors.black87, width: 0.8),
+                                    ),
+                                    columnWidths: const {
+                                      0: FlexColumnWidth(1.4),
+                                      1: FlexColumnWidth(1.4),
+                                      2: FlexColumnWidth(1.0),
+                                      3: FlexColumnWidth(1.5),
+                                      4: FlexColumnWidth(1.5),
+                                      5: FlexColumnWidth(1.5),
+                                    },
+                                    children: [
+                                      TableRow(children: [
+                                        _paperCell('Class', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(student.className, bold: true),
+                                        _paperCell('Shift', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell('Morning'),
+                                        _paperCell('Section', bold: true, bg: const Color(0xFFF1F5F9)),
+                                        _paperCell(sectionCtrl.text.trim()),
+                                      ]),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
                             const SizedBox(height: 12),
 
@@ -2035,8 +2273,37 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                 TableRow(
                                   decoration: const BoxDecoration(color: Color(0xFFF8FAFC)),
                                   children: [
-                                    _paperCell('TOTAL', bold: true, align: Alignment.center),
-                                    _paperCell('${_formatNum(obtainedTotal)} / $totalMax', bold: true, align: Alignment.center),
+                                    Container(
+                                      height: 36,
+                                      alignment: Alignment.center,
+                                      child: const Text('TOTAL', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                    ),
+                                    SizedBox(
+                                      height: 36,
+                                      child: CustomPaint(
+                                        painter: _DiagonalSlashPainter(),
+                                        child: Stack(
+                                          children: [
+                                            Positioned(
+                                              top: 3,
+                                              left: 12,
+                                              child: Text(
+                                                _formatNum(obtainedTotal),
+                                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                              ),
+                                            ),
+                                            Positioned(
+                                              bottom: 3,
+                                              right: 12,
+                                              child: Text(
+                                                '$totalMax',
+                                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                     _paperCell('', align: Alignment.center),
                                     _paperCell('', align: Alignment.center),
                                   ],
@@ -2063,7 +2330,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                 TableRow(children: [
                                   _paperCell('0', align: Alignment.center),
                                   _paperCell(_formatNum(obtainedTotal), bold: true, align: Alignment.center),
-                                  _paperCell('0', align: Alignment.center),
+                                  _paperCell('$absentCount', bold: true, align: Alignment.center),
                                   _paperCell(average.toStringAsFixed(2), bold: true, align: Alignment.center),
                                   _paperCell(overallEval.grade, bold: true, align: Alignment.center),
                                   _paperCell('$rank', bold: true, align: Alignment.center),
@@ -2092,7 +2359,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                   _paperCell('Comprehension:', bold: true, align: Alignment.center),
                                   _paperCell('A', bold: true, align: Alignment.center),
                                   _paperCell('Exercises / Assignments :', bold: true, align: Alignment.center),
-                                  _paperCell('A', bold: true, align: Alignment.center),
+                                  _paperCell(assignmentsCtrl.text.trim().isEmpty ? 'A' : assignmentsCtrl.text.trim(), bold: true, align: Alignment.center),
                                 ]),
                               ],
                             ),
@@ -2101,21 +2368,36 @@ class _ExamReportPageState extends State<ExamReportPage> {
                             // Signatures matching photo
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: const [
-                                    Text("Head teacher's Sign. _____________________", style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
-                                    SizedBox(height: 16),
-                                    Text("Head of Exams", style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
+                                  children: [
+                                    const Text("Head teacher's Sign. _____________________", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                    const SizedBox(height: 16),
+                                    const Text("Head of Exams", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                    if (headOfExamsCtrl.text.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        headOfExamsCtrl.text.trim(),
+                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                      ),
+                                    ],
                                   ],
                                 ),
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: const [
-                                    Text("Form Master's Sign. _____________________", style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
-                                    SizedBox(height: 16),
-                                    Text("School Principal Sign.", style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
+                                  children: [
+                                    const Text("Form Master's Sign. _____________________", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                    const SizedBox(height: 16),
+                                    const Text("School Principal Sign.", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                    if (principalCtrl.text.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        principalCtrl.text.trim(),
+                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ],
@@ -2156,6 +2438,12 @@ class _ExamReportPageState extends State<ExamReportPage> {
     required List<StudentModel> classStudents,
     required String schoolName,
     required String selectedTerm,
+    required String sectionText,
+    required String principalName,
+    required String headOfExamsName,
+    required String schoolEmail,
+    required int absentCount,
+    required String assignmentsText,
   }) async {
     final pdf = pw.Document();
     final int maxPerSubj = widget.examMaxMarks[selectedTerm] ?? 100;
@@ -2207,14 +2495,27 @@ class _ExamReportPageState extends State<ExamReportPage> {
                         pw.Text(
                           schoolName.toUpperCase(),
                           textAlign: pw.TextAlign.center,
-                          style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: darkBar),
+                          style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: darkBar, letterSpacing: 1.0),
                         ),
                         pw.SizedBox(height: 4),
                         pw.Text(
                           'Region: Maroodijeex | District: Hargaysa | Official Examination Office',
                           textAlign: pw.TextAlign.center,
-                          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+                          style: pw.TextStyle(fontSize: 10, color: PdfColors.grey800, fontWeight: pw.FontWeight.bold),
                         ),
+                        if (schoolEmail.isNotEmpty) ...[
+                          pw.SizedBox(height: 3),
+                          pw.Text(
+                            schoolEmail,
+                            textAlign: pw.TextAlign.center,
+                            style: pw.TextStyle(
+                              fontSize: 10,
+                              color: PdfColor.fromHex('#1E3A8A'),
+                              fontWeight: pw.FontWeight.bold,
+                              decoration: pw.TextDecoration.underline,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -2253,43 +2554,80 @@ class _ExamReportPageState extends State<ExamReportPage> {
                 ),
               ),
 
-              // Student Info Table
-              pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.black, width: 0.7),
-                columnWidths: {
-                  0: const pw.FlexColumnWidth(1.4),
-                  1: const pw.FlexColumnWidth(1.5),
-                  2: const pw.FlexColumnWidth(1.2),
-                  3: const pw.FlexColumnWidth(1.4),
-                  4: const pw.FlexColumnWidth(1.5),
-                  5: const pw.FlexColumnWidth(1.6),
-                },
-                children: [
-                  pw.TableRow(children: [
-                    _pdfPaperCell('Student ID No.', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.id?.toString() ?? student.idString),
-                    _pdfPaperCell('Grade', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.className),
-                    _pdfPaperCell('Academic Year', bold: true, bg: headerBg),
-                    _pdfPaperCell(acadYear),
-                  ]),
-                  pw.TableRow(children: [
-                    _pdfPaperCell('Name', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.name, bold: true),
-                    _pdfPaperCell('Phone', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.phone),
-                    _pdfPaperCell('Academic Term', bold: true, bg: headerBg),
-                    _pdfPaperCell(selectedTerm, bold: true),
-                  ]),
-                  pw.TableRow(children: [
-                    _pdfPaperCell('Class', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.className),
-                    _pdfPaperCell('Shift', bold: true, bg: headerBg),
-                    _pdfPaperCell('Morning'),
-                    _pdfPaperCell('Section', bold: true, bg: headerBg),
-                    _pdfPaperCell(student.neighbor.isNotEmpty ? student.neighbor : student.district),
-                  ]),
-                ],
+              // Student Info Table (100% matching photo: no Phone column, merged Name row, Grade word vs Class code)
+              pw.Container(
+                decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfColors.black, width: 0.8)),
+                child: pw.Column(
+                  children: [
+                    pw.Table(
+                      border: const pw.TableBorder(
+                        verticalInside: pw.BorderSide(color: PdfColors.black, width: 0.7),
+                        bottom: pw.BorderSide(color: PdfColors.black, width: 0.7),
+                      ),
+                      columnWidths: {
+                        0: const pw.FlexColumnWidth(1.4),
+                        1: const pw.FlexColumnWidth(1.4),
+                        2: const pw.FlexColumnWidth(1.0),
+                        3: const pw.FlexColumnWidth(1.5),
+                        4: const pw.FlexColumnWidth(1.5),
+                        5: const pw.FlexColumnWidth(1.5),
+                      },
+                      children: [
+                        pw.TableRow(children: [
+                          _pdfPaperCell('Student ID No.', bold: true, bg: headerBg),
+                          _pdfPaperCell(student.id?.toString() ?? student.idString),
+                          _pdfPaperCell('Grade', bold: true, bg: headerBg),
+                          _pdfPaperCell(_gradeWord(student.className), bold: true),
+                          _pdfPaperCell('Academic Year', bold: true, bg: headerBg),
+                          _pdfPaperCell(acadYear),
+                        ]),
+                      ],
+                    ),
+                    pw.Table(
+                      border: const pw.TableBorder(
+                        verticalInside: pw.BorderSide(color: PdfColors.black, width: 0.7),
+                        bottom: pw.BorderSide(color: PdfColors.black, width: 0.7),
+                      ),
+                      columnWidths: {
+                        0: const pw.FlexColumnWidth(1.4),
+                        1: const pw.FlexColumnWidth(3.9),
+                        2: const pw.FlexColumnWidth(1.5),
+                        3: const pw.FlexColumnWidth(1.5),
+                      },
+                      children: [
+                        pw.TableRow(children: [
+                          _pdfPaperCell('Name', bold: true, bg: headerBg),
+                          _pdfPaperCell(student.name, bold: true),
+                          _pdfPaperCell('Academic Term', bold: true, bg: headerBg),
+                          _pdfPaperCell(selectedTerm, bold: true),
+                        ]),
+                      ],
+                    ),
+                    pw.Table(
+                      border: const pw.TableBorder(
+                        verticalInside: pw.BorderSide(color: PdfColors.black, width: 0.7),
+                      ),
+                      columnWidths: {
+                        0: const pw.FlexColumnWidth(1.4),
+                        1: const pw.FlexColumnWidth(1.4),
+                        2: const pw.FlexColumnWidth(1.0),
+                        3: const pw.FlexColumnWidth(1.5),
+                        4: const pw.FlexColumnWidth(1.5),
+                        5: const pw.FlexColumnWidth(1.5),
+                      },
+                      children: [
+                        pw.TableRow(children: [
+                          _pdfPaperCell('Class', bold: true, bg: headerBg),
+                          _pdfPaperCell(student.className, bold: true),
+                          _pdfPaperCell('Shift', bold: true, bg: headerBg),
+                          _pdfPaperCell('Morning'),
+                          _pdfPaperCell('Section', bold: true, bg: headerBg),
+                          _pdfPaperCell(sectionText),
+                        ]),
+                      ],
+                    ),
+                  ],
+                ),
               ),
               pw.SizedBox(height: 12),
 
@@ -2337,8 +2675,47 @@ class _ExamReportPageState extends State<ExamReportPage> {
                   pw.TableRow(
                     decoration: pw.BoxDecoration(color: headerBg),
                     children: [
-                      _pdfPaperCell('TOTAL', bold: true, align: pw.Alignment.center),
-                      _pdfPaperCell('${_formatNum(obtainedTotal)} / $totalMax', bold: true, align: pw.Alignment.center),
+                      pw.Container(
+                        height: 30,
+                        alignment: pw.Alignment.center,
+                        child: pw.Text('TOTAL', style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
+                      ),
+                      pw.Container(
+                        height: 30,
+                        child: pw.Stack(
+                          children: [
+                            pw.Positioned.fill(
+                              child: pw.CustomPaint(
+                                child: pw.SizedBox.expand(),
+                                painter: (canvas, size) {
+                                  canvas
+                                    ..setStrokeColor(PdfColors.black)
+                                    ..setLineWidth(0.8)
+                                    ..moveTo(0, 0)
+                                    ..lineTo(size.x, size.y)
+                                    ..strokePath();
+                                },
+                              ),
+                            ),
+                            pw.Positioned(
+                              top: 3,
+                              left: 10,
+                              child: pw.Text(
+                                _formatNum(obtainedTotal),
+                                style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+                              ),
+                            ),
+                            pw.Positioned(
+                              bottom: 3,
+                              right: 10,
+                              child: pw.Text(
+                                '$totalMax',
+                                style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       _pdfPaperCell('', align: pw.Alignment.center),
                       _pdfPaperCell('', align: pw.Alignment.center),
                     ],
@@ -2365,7 +2742,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                   pw.TableRow(children: [
                     _pdfPaperCell('0', align: pw.Alignment.center),
                     _pdfPaperCell(_formatNum(obtainedTotal), bold: true, align: pw.Alignment.center),
-                    _pdfPaperCell('0', align: pw.Alignment.center),
+                    _pdfPaperCell('$absentCount', bold: true, align: pw.Alignment.center),
                     _pdfPaperCell(average.toStringAsFixed(2), bold: true, align: pw.Alignment.center),
                     _pdfPaperCell(overallEval.grade, bold: true, align: pw.Alignment.center),
                     _pdfPaperCell('$rank', bold: true, align: pw.Alignment.center),
@@ -2394,7 +2771,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                     _pdfPaperCell('Comprehension:', bold: true, align: pw.Alignment.center),
                     _pdfPaperCell('A', bold: true, align: pw.Alignment.center),
                     _pdfPaperCell('Exercises / Assignments :', bold: true, align: pw.Alignment.center),
-                    _pdfPaperCell('A', bold: true, align: pw.Alignment.center),
+                    _pdfPaperCell(assignmentsText, bold: true, align: pw.Alignment.center),
                   ]),
                 ],
               ),
@@ -2403,21 +2780,30 @@ class _ExamReportPageState extends State<ExamReportPage> {
               // Signatures
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
-                      pw.Text("Head teacher's Sign. _____________________", style: const pw.TextStyle(fontSize: 9.5)),
+                      pw.Text("Head teacher's Sign. _____________________", style: const pw.TextStyle(fontSize: 10)),
                       pw.SizedBox(height: 14),
-                      pw.Text('Head of Exams', style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Head of Exams', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                      if (headOfExamsName.isNotEmpty) ...[
+                        pw.SizedBox(height: 3),
+                        pw.Text(headOfExamsName, style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
+                      ],
                     ],
                   ),
                   pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
                     children: [
-                      pw.Text("Form Master's Sign. _____________________", style: const pw.TextStyle(fontSize: 9.5)),
+                      pw.Text("Form Master's Sign. _____________________", style: const pw.TextStyle(fontSize: 10)),
                       pw.SizedBox(height: 14),
-                      pw.Text('School Principal Sign.', style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('School Principal Sign.', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                      if (principalName.isNotEmpty) ...[
+                        pw.SizedBox(height: 3),
+                        pw.Text(principalName, style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
+                      ],
                     ],
                   ),
                 ],
@@ -2446,5 +2832,18 @@ class _ExamReportPageState extends State<ExamReportPage> {
       ),
     );
   }
+}
+
+class _DiagonalSlashPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.black87
+      ..strokeWidth = 0.9;
+    canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
