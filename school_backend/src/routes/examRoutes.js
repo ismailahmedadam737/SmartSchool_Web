@@ -14,6 +14,7 @@ router.post('/save', examController.saveExamination);
  * Shaqada: Waxay soo celisaa dhamaan natiijooyinka hal arday
  * Endpoint: GET /api/exam/student/:studentId
  */
+router.get('/all', examController.getAllResults);
 router.get('/student/:studentId', examController.getResults);
 
 /**

@@ -1048,7 +1048,17 @@ pw.Text(
         value: selectedExamType,
         underline: const SizedBox(),
         items: examTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-        onChanged: (val) => setState(() => selectedExamType = val!),
+        onChanged: (val) => setState(() {
+          selectedExamType = val!;
+          scoresMap = {for (var s in subjects) s: 0};
+          for (var res in currentStudentResults) {
+            if (res['exam_type'] == selectedExamType && scoresMap.containsKey(res['subject'])) {
+              scoresMap[res['subject']] = (res['score'] is num
+                  ? (res['score'] as num)
+                  : (num.tryParse(res['score']?.toString() ?? '0') ?? 0));
+            }
+          }
+        }),
       ),
     );
   }
@@ -1209,7 +1219,7 @@ pw.Text(
                   trailing: SizedBox(
                     width: 70,
                     child: TextFormField(
-                      key: Key("${selectedExamType}_$subject"),
+                      key: Key("${selectedStudent?.idString}_${selectedExamType}_$subject"),
                       initialValue: (scoresMap[subject] != null && scoresMap[subject]! % 1 == 0)
                           ? scoresMap[subject]!.toInt().toString()
                           : (scoresMap[subject]?.toString() ?? '0'),

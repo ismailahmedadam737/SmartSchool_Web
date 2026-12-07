@@ -672,6 +672,20 @@ class ApiService {
     }
   }
 
+  static Future<List<Map<String, dynamic>>?> getAllExamResults() async {
+    try {
+      final response = await http
+          .get(Uri.parse("$examUrl/all"), headers: _headers)
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        return List<Map<String, dynamic>>.from(jsonDecode(response.body));
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   static Future<bool> deleteAllExamRecords() async {
     try {
       final response = await http.delete(Uri.parse("$examUrl/reset"), headers: _headers);

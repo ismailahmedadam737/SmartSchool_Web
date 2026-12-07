@@ -37,6 +37,17 @@ exports.getResults = async (req, res) => {
   }
 };
 
+// 2B. Get all exam results for tenant (fast report fetch)
+exports.getAllResults = async (req, res) => {
+  try {
+    const tenantId = getTenantId(req);
+    const results = await Examination.getAll(tenantId);
+    res.status(200).json(results);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
 // ✅ 3. Reset all records
 exports.resetAllRecords = async (req, res) => {
   try {
