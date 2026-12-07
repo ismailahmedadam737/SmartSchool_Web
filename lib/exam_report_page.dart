@@ -40,6 +40,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
   bool sortByTotalDesc = false;
   String searchQuery = '';
   Uint8List? _schoolLogoBytes;
+  pw.MemoryImage? _cachedPdfLogo;
   String _principalName = '';
   String _headOfExamsName = '';
   String _schoolEmail = '';
@@ -70,6 +71,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
         setState(() {
           if (saved != null && saved.isNotEmpty) {
             _schoolLogoBytes = base64Decode(saved);
+            _cachedPdfLogo = pw.MemoryImage(_schoolLogoBytes!);
           }
           if (savedPrincipal != null) _principalName = savedPrincipal;
           if (savedHeadExams != null) _headOfExamsName = savedHeadExams;
@@ -117,6 +119,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
       if (mounted) {
         setState(() {
           _schoolLogoBytes = bytes;
+          _cachedPdfLogo = pw.MemoryImage(bytes);
         });
         onUpdated?.call();
         ScaffoldMessenger.of(context).showSnackBar(
@@ -187,6 +190,17 @@ class _ExamReportPageState extends State<ExamReportPage> {
 
     if (mounted) {
       setState(() => isLoading = false);
+    }
+
+    // Pre-fetch absent counts in background so clicking any student is 100% instant
+    final scopeClassNames = _scopedClasses;
+    for (final cls in scopeClassNames) {
+      final clsKey = cls.trim().toLowerCase();
+      if (!_absentCountsByClass.containsKey(clsKey)) {
+        ApiService.getClassAbsentCounts(cls).then((counts) {
+          _absentCountsByClass[clsKey] = counts;
+        });
+      }
     }
   }
 
@@ -1747,25 +1761,21 @@ class _ExamReportPageState extends State<ExamReportPage> {
     return 1;
   }
 
-  Future<void> _showIndividualStudentReportDialog(
+  void _showIndividualStudentReportDialog(
     StudentModel student,
     List<StudentModel> classStudents,
     String schoolName,
-  ) async {
+  ) {
     String selectedTerm = examType1;
     final String sIdKey = student.id?.toString() ?? student.idString;
     final String classKey = student.className.trim().toLowerCase();
-
-    // Load absents from Attendance if not yet cached for this class
-    if (!_absentCountsByClass.containsKey(classKey)) {
-      _absentCountsByClass[classKey] = await ApiService.getClassAbsentCounts(student.className);
-    }
     final String normStudentName = student.name.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
-    final int absentCount = _absentCountsByClass[classKey]?[normStudentName] ?? 0;
 
-    // Load saved Section & Assignments for this student
-    final String savedSection = await ApiService.getPersistentSetting('student_section_$sIdKey') ?? '';
-    final String savedAssignments = await ApiService.getPersistentSetting('student_assignments_$sIdKey') ?? 'A';
+    int absentCount = _absentCountsByClass[classKey]?[normStudentName] ?? 0;
+
+    // Read synchronously from localStorage so dialog opens INSTANTLY (0ms delay!)
+    final String savedSection = ApiService.readStorage('student_section_$sIdKey') ?? '';
+    final String savedAssignments = ApiService.readStorage('student_assignments_$sIdKey') ?? 'A';
 
     final sectionCtrl = TextEditingController(
       text: savedSection.isNotEmpty
@@ -1777,11 +1787,39 @@ class _ExamReportPageState extends State<ExamReportPage> {
     final emailCtrl = TextEditingController(text: _schoolEmail);
     final assignmentsCtrl = TextEditingController(text: savedAssignments.isNotEmpty ? savedAssignments : 'A');
 
-    if (!mounted) return;
+    bool backgroundSynced = false;
+
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
+          if (!backgroundSynced) {
+            backgroundSynced = true;
+            // Fetch absent count & server settings asynchronously in background without blocking!
+            if (!_absentCountsByClass.containsKey(classKey)) {
+              ApiService.getClassAbsentCounts(student.className).then((counts) {
+                _absentCountsByClass[classKey] = counts;
+                final newAbsent = counts[normStudentName] ?? 0;
+                if (newAbsent != absentCount && ctx.mounted) {
+                  setDlgState(() => absentCount = newAbsent);
+                }
+              });
+            }
+            if (savedSection.isEmpty) {
+              ApiService.getPersistentSetting('student_section_$sIdKey').then((val) {
+                if (val != null && val.isNotEmpty && ctx.mounted && sectionCtrl.text.trim() != val) {
+                  setDlgState(() => sectionCtrl.text = val);
+                }
+              });
+            }
+            if (savedAssignments == 'A') {
+              ApiService.getPersistentSetting('student_assignments_$sIdKey').then((val) {
+                if (val != null && val.isNotEmpty && ctx.mounted && assignmentsCtrl.text.trim() != val) {
+                  setDlgState(() => assignmentsCtrl.text = val);
+                }
+              });
+            }
+          }
           final int maxPerSubj = widget.examMaxMarks[selectedTerm] ?? 100;
           final num passMark = maxPerSubj / 2;
           final int totalMax = widget.subjects.length * maxPerSubj;
@@ -2456,7 +2494,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
     final String dateStr = DateFormat('dd-MMM-yyyy').format(DateTime.now());
     final String acadYear = '${DateTime.now().year}-${DateTime.now().year + 1}';
 
-    final pw.MemoryImage? logoImg = _schoolLogoBytes != null ? pw.MemoryImage(_schoolLogoBytes!) : null;
+    final pw.MemoryImage? logoImg = _cachedPdfLogo ?? (_schoolLogoBytes != null ? pw.MemoryImage(_schoolLogoBytes!) : null);
     final headerBg = PdfColor.fromHex('#F1F5F9');
     final subHdrBg = PdfColor.fromHex('#E2E8F0');
     final darkBar = PdfColor.fromHex('#334155');
