@@ -11,15 +11,21 @@ exports.submitAttendance = async (req, res) => {
     const { students, class_name, month, date } = req.body;
     const tenantId = getTenantId(req);
 
-    // Waxaan isticmaalaynaa Map si aan u fulino dhamaan INSERT/UPDATE isku mar
-    const promises = students.map(student => {
+    // Waxaan isticmaalaynaa Map si aan u fulino dhamaan INSERT/UPDATE/DELETE isku mar
+    const promises = (students || []).map(student => {
+      const targetClass = student.class_name || student.className || class_name;
+      const targetDate = student.date || date;
+      const targetMonth = student.month || month;
+      if (student.clear === true || student.isPresent === null || student.isPresent === undefined) {
+        return AttendanceModel.deleteAttendance(student.name, targetClass, targetDate, tenantId);
+      }
       return AttendanceModel.saveAttendance({
         student_name: student.name,
-        class_name: class_name,
+        class_name: targetClass,
         status: student.isPresent ? 'Present' : 'Absent',
         remarks: student.remarks || '',
-        month: month,
-        date: date
+        month: targetMonth,
+        date: targetDate
       }, tenantId);
     });
 
@@ -50,6 +56,21 @@ exports.getSummary = async (req, res) => {
     const tenantId = getTenantId(req);
     const summary = await AttendanceModel.getMonthlySummary(class_name, month, tenantId);
     res.status(200).json(summary);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Soo qaadista xogta u dhexeysa laba taariikh (Todobaad / Bil)
+exports.getRangeReport = async (req, res) => {
+  try {
+    const { start_date, end_date, class_name } = req.query;
+    if (!start_date || !end_date) {
+      return res.status(400).json({ error: "start_date and end_date are required" });
+    }
+    const tenantId = getTenantId(req);
+    const rows = await AttendanceModel.getAttendanceByRange(start_date, end_date, class_name, tenantId);
+    res.status(200).json(rows);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

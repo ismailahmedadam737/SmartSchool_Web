@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:iftiinshe/Service/api_service.dart';
+import 'package:iftiinshe/models/student_model.dart';
 import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 class AttendancePage extends StatefulWidget {
   final String userRole;
@@ -12,120 +16,1359 @@ class AttendancePage extends StatefulWidget {
 }
 
 class _AttendancePageState extends State<AttendancePage> {
-  String? selectedClass;
-  String selectedMonth = DateFormat('MMMM').format(DateTime.now());
-  DateTime selectedDate = DateTime.now();
-  
-  bool get isUserRole => widget.userRole.trim().toLowerCase() == 'user';
+  // Tabs: 0 = Jadwalka Sabti-Khamiis, 1 = Hubi Maalinta, 2 = Warbixinta Bisha (Print)
+  int _activeTab = 0;
 
-  List<String> activeClasses = [];
-  List<Map<String, dynamic>> allStudentsFromDb = [];
-  List<Map<String, dynamic>> displayList = [];
-  
+  // Filters & Date State
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+  String? _selectedClass; // null = Dhammaan Fasallada
+  DateTime _selectedDate = DateTime.now();
+  DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  late DateTime _weekStartSaturday;
+
+  // Data State
+  List<String> _activeClasses = [];
+  List<StudentModel> _allStudents = [];
+  // key: "${studentLower}||${classLower}||yyyy-MM-dd" -> {'status': 'Present'|'Absent', 'remarks': '...'}
+  final Map<String, Map<String, String>> _attendanceMap = {};
+  final Set<String> _savingKeys = {};
+
   bool _isLoading = true;
-  bool _isSubmitting = false;
-  bool _isHistoryMode = false;
+  bool _isRefreshing = false;
+  bool _isBulkSaving = false;
+
+  bool get isUserRole => widget.userRole.trim().toLowerCase() == 'user';
 
   @override
   void initState() {
     super.initState();
-    if (isUserRole) {
-      _isHistoryMode = true;
-    }
-    _fetchInitialData();
+    _selectedDate = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    _weekStartSaturday = _saturdayOfWeek(_selectedDate);
+    _initData();
   }
 
-  Future<void> _fetchInitialData() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  DateTime _saturdayOfWeek(DateTime d) {
+    final clean = DateTime(d.year, d.month, d.day);
+    final offset = (clean.weekday - DateTime.saturday + 7) % 7;
+    return clean.subtract(Duration(days: offset));
+  }
+
+  List<DateTime> get _weekDays =>
+      List.generate(6, (i) => _weekStartSaturday.add(Duration(days: i)));
+
+  String _ymd(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
+
+  String _cellKey(String studentName, String className, String ymd) =>
+      '${studentName.trim().toLowerCase()}||${className.trim().toLowerCase()}||$ymd';
+
+  Future<void> _initData() async {
+    setState(() => _isLoading = true);
     try {
-      final classes = await ApiService.getAllClasses();
-      final students = await ApiService.getAllStudents();
-      setState(() {
-        activeClasses = classes;
-        allStudentsFromDb = students.map((s) => {"name": s.name, "class": s.className}).toList();
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() => _isLoading = false);
+      final results = await Future.wait([
+        ApiService.getAllClasses(),
+        ApiService.getAllStudents(limit: 1000),
+      ]);
+      final classes = List<String>.from(results[0] as List<String>);
+      final students = List<StudentModel>.from(results[1] as List<StudentModel>);
+
+      final classSet = classes.map((c) => c.trim()).where((c) => c.isNotEmpty).toSet();
+      for (final s in students) {
+        if (s.className.trim().isNotEmpty) classSet.add(s.className.trim());
+      }
+      final sortedClasses = classSet.toList()..sort();
+
+      students.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+      if (mounted) {
+        setState(() {
+          _activeClasses = sortedClasses;
+          _allStudents = students;
+        });
+      }
+      await _loadAttendanceWindow();
+    } catch (_) {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  void _showStatusDialog(String title, String message, Color color, IconData icon) {
-    showDialog(
+  Future<void> _loadAttendanceWindow({bool showSpinner = false}) async {
+    if (showSpinner && mounted) setState(() => _isRefreshing = true);
+
+    final monthStart = DateTime(_selectedMonth.year, _selectedMonth.month, 1);
+    final monthEnd = DateTime(_selectedMonth.year, _selectedMonth.month + 1, 0);
+    final weekEnd = _weekStartSaturday.add(const Duration(days: 5));
+
+    DateTime fetchStart = monthStart.isBefore(_weekStartSaturday) ? monthStart : _weekStartSaturday;
+    DateTime fetchEnd = monthEnd.isAfter(weekEnd) ? monthEnd : weekEnd;
+    if (_selectedDate.isBefore(fetchStart)) fetchStart = _selectedDate;
+    if (_selectedDate.isAfter(fetchEnd)) fetchEnd = _selectedDate;
+
+    try {
+      final rows = await ApiService.getAttendanceRange(
+        _ymd(fetchStart),
+        _ymd(fetchEnd),
+        className: _selectedClass,
+      );
+
+      if (mounted) {
+        setState(() {
+          _attendanceMap.clear();
+          for (final r in rows) {
+            final sName = (r['student_name'] ?? '').toString();
+            final cName = (r['class_name'] ?? '').toString();
+            final dtRaw = (r['attendance_date'] ?? '').toString();
+            final dt = dtRaw.length >= 10 ? dtRaw.substring(0, 10) : dtRaw;
+            final status = (r['status'] ?? '').toString();
+            final remarks = (r['remarks'] ?? '').toString();
+            if (sName.isNotEmpty && dt.isNotEmpty) {
+              _attendanceMap[_cellKey(sName, cName, dt)] = {
+                'status': status,
+                'remarks': remarks,
+              };
+            }
+          }
+          _isLoading = false;
+          _isRefreshing = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRefreshing = false;
+        });
+      }
+    }
+  }
+
+  List<StudentModel> get _classScopedStudents {
+    if (_selectedClass == null) return _allStudents;
+    final target = _selectedClass!.trim().toLowerCase();
+    return _allStudents
+        .where((s) => s.className.trim().toLowerCase() == target)
+        .toList();
+  }
+
+  List<StudentModel> get _filteredStudents {
+    final base = _classScopedStudents;
+    if (_searchQuery.trim().isEmpty) return base;
+    final q = _searchQuery.trim().toLowerCase();
+    return base.where((s) {
+      return s.name.toLowerCase().contains(q) ||
+          s.idString.toLowerCase().contains(q) ||
+          s.className.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  int _schoolDaysInMonth(DateTime month) {
+    final daysInMonth = DateTime(month.year, month.month + 1, 0).day;
+    int count = 0;
+    for (int d = 1; d <= daysInMonth; d++) {
+      final dt = DateTime(month.year, month.month, d);
+      if (dt.weekday != DateTime.friday) count++;
+    }
+    return count;
+  }
+
+  Map<String, int> _studentMonthlyStats(StudentModel s) {
+    final ym = DateFormat('yyyy-MM').format(_selectedMonth);
+    final prefix = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}||$ym-';
+    int present = 0;
+    int absent = 0;
+    _attendanceMap.forEach((k, v) {
+      if (k.startsWith(prefix)) {
+        if (v['status'] == 'Present') present++;
+        if (v['status'] == 'Absent') absent++;
+      }
+    });
+    return {'present': present, 'absent': absent};
+  }
+
+  Map<String, int> _overallMonthlyStats() {
+    final ym = DateFormat('yyyy-MM').format(_selectedMonth);
+    final scopedKeys = _classScopedStudents
+        .map((s) => '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}||')
+        .toSet();
+    int present = 0;
+    int absent = 0;
+    _attendanceMap.forEach((k, v) {
+      final parts = k.split('||');
+      if (parts.length == 3 && parts[2].startsWith('$ym-')) {
+        final studentPrefix = '${parts[0]}||${parts[1]}||';
+        if (_selectedClass == null || scopedKeys.contains(studentPrefix)) {
+          if (v['status'] == 'Present') present++;
+          if (v['status'] == 'Absent') absent++;
+        }
+      }
+    });
+    return {'present': present, 'absent': absent};
+  }
+
+  String _somaliWeekdayLabel(DateTime d) {
+    switch (d.weekday) {
+      case DateTime.saturday:
+        return 'Sabti';
+      case DateTime.sunday:
+        return 'Axad';
+      case DateTime.monday:
+        return 'Isniin';
+      case DateTime.tuesday:
+        return 'Talaado';
+      case DateTime.wednesday:
+        return 'Arbaco';
+      case DateTime.thursday:
+        return 'Khamiis';
+      case DateTime.friday:
+        return 'Jimce';
+      default:
+        return '';
+    }
+  }
+
+  String _somaliWeekdayPill(DateTime d) {
+    final som = _somaliWeekdayLabel(d);
+    final eng = DateFormat('EEE').format(d);
+    return '$som ($eng) ${DateFormat('dd/MM/yyyy').format(d)}';
+  }
+
+  String _studentCode(StudentModel s) {
+    if (s.id != null) return 'ID-${s.id.toString().padLeft(3, '0')}';
+    if (s.idString.isNotEmpty) return 'ID-${s.idString}';
+    return 'Arday';
+  }
+
+  Future<void> _toggleCell(StudentModel s, DateTime day) async {
+    if (isUserRole) return;
+    final ymd = _ymd(day);
+    final key = _cellKey(s.name, s.className, ymd);
+    final current = _attendanceMap[key]?['status'];
+    // Cycle: Blank -> Present -> Absent -> Blank
+    String? nextStatus;
+    if (current == null) {
+      nextStatus = 'Present';
+    } else if (current == 'Present') {
+      nextStatus = 'Absent';
+    } else {
+      nextStatus = null;
+    }
+
+    final prevEntry = _attendanceMap[key];
+    setState(() {
+      _savingKeys.add(key);
+      if (nextStatus == null) {
+        _attendanceMap.remove(key);
+      } else {
+        _attendanceMap[key] = {
+          'status': nextStatus,
+          'remarks': prevEntry?['remarks'] ?? '',
+        };
+      }
+    });
+
+    final ok = await ApiService.submitAttendanceBatch(
+      [
+        {
+          'name': s.name,
+          'class_name': s.className,
+          'date': ymd,
+          'month': DateFormat('MMMM').format(day),
+          'isPresent': nextStatus == null ? null : (nextStatus == 'Present'),
+          'clear': nextStatus == null,
+          'remarks': nextStatus == 'Absent' ? (prevEntry?['remarks'] ?? '') : '',
+        }
+      ],
+      className: s.className,
+      month: DateFormat('MMMM').format(day),
+      date: ymd,
+    );
+
+    if (mounted) {
+      setState(() {
+        _savingKeys.remove(key);
+        if (!ok) {
+          if (prevEntry == null) {
+            _attendanceMap.remove(key);
+          } else {
+            _attendanceMap[key] = prevEntry;
+          }
+        }
+      });
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Kaydinta way fashilantay, fadlan isku day mar kale'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _setStudentStatusForDay(
+    StudentModel s,
+    DateTime day, {
+    required String? status, // 'Present', 'Absent', or null
+    String remarks = '',
+  }) async {
+    if (isUserRole) return;
+    final ymd = _ymd(day);
+    final key = _cellKey(s.name, s.className, ymd);
+    final prev = _attendanceMap[key];
+
+    setState(() {
+      _savingKeys.add(key);
+      if (status == null) {
+        _attendanceMap.remove(key);
+      } else {
+        _attendanceMap[key] = {'status': status, 'remarks': remarks};
+      }
+    });
+
+    final ok = await ApiService.submitAttendanceBatch(
+      [
+        {
+          'name': s.name,
+          'class_name': s.className,
+          'date': ymd,
+          'month': DateFormat('MMMM').format(day),
+          'isPresent': status == null ? null : (status == 'Present'),
+          'clear': status == null,
+          'remarks': status == 'Absent' ? remarks : '',
+        }
+      ],
+      className: s.className,
+      month: DateFormat('MMMM').format(day),
+      date: ymd,
+    );
+
+    if (mounted) {
+      setState(() {
+        _savingKeys.remove(key);
+        if (!ok) {
+          if (prev == null) {
+            _attendanceMap.remove(key);
+          } else {
+            _attendanceMap[key] = prev;
+          }
+        }
+      });
+    }
+  }
+
+  Future<void> _markAllForDay(DateTime day, {bool present = true}) async {
+    if (isUserRole) return;
+    final students = _filteredStudents;
+    if (students.isEmpty) return;
+
+    final ymd = _ymd(day);
+    final monthName = DateFormat('MMMM').format(day);
+
+    // Check if all filtered students already match target status -> if present==true and all present, toggle to null or keep?
+    // Clicking "✓ Dhammaan" sets all visible students Present cleanly.
+    final entries = <Map<String, dynamic>>[];
+    setState(() {
+      _isBulkSaving = true;
+      for (final s in students) {
+        final key = _cellKey(s.name, s.className, ymd);
+        _attendanceMap[key] = {
+          'status': present ? 'Present' : 'Absent',
+          'remarks': '',
+        };
+        entries.add({
+          'name': s.name,
+          'class_name': s.className,
+          'date': ymd,
+          'month': monthName,
+          'isPresent': present,
+          'remarks': '',
+        });
+      }
+    });
+
+    final ok = await ApiService.submitAttendanceBatch(
+      entries,
+      className: _selectedClass ?? '',
+      month: monthName,
+      date: ymd,
+    );
+
+    if (mounted) {
+      setState(() => _isBulkSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? '${_somaliWeekdayLabel(day)} ($ymd): ${students.length} arday waa la kaydiyey'
+                : 'Kaydinta wadarta way fashilantay',
+          ),
+          backgroundColor: ok ? const Color(0xFF16A34A) : Colors.red,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _pickSingleDate() async {
+    final picked = await showDatePicker(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 60, color: color),
-            const SizedBox(height: 20),
-            Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
-            const SizedBox(height: 10),
-            Text(message, textAlign: TextAlign.center, style: const TextStyle(fontSize: 14, color: Colors.grey)),
-            const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: color, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-              onPressed: () => Navigator.pop(context),
-              child: const Text("OK", style: TextStyle(color: Colors.white)),
-            )
-          ],
+      initialDate: _selectedDate,
+      firstDate: DateTime(2023),
+      lastDate: DateTime(2032),
+    );
+    if (picked != null) {
+      setState(() {
+        _selectedDate = DateTime(picked.year, picked.month, picked.day);
+        _selectedMonth = DateTime(picked.year, picked.month, 1);
+        _weekStartSaturday = _saturdayOfWeek(_selectedDate);
+      });
+      await _loadAttendanceWindow(showSpinner: true);
+    }
+  }
+
+  Future<void> _pickMonthDialog() async {
+    int tempYear = _selectedMonth.year;
+    final months = List.generate(12, (i) => i + 1);
+
+    final result = await showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Dooro Bisha',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+              ),
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => setDlgState(() => tempYear--),
+                  ),
+                  Text(
+                    '$tempYear',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: () => setDlgState(() => tempYear++),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 320,
+            child: GridView.count(
+              shrinkWrap: true,
+              crossAxisCount: 3,
+              childAspectRatio: 2.1,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+              children: months.map((m) {
+                final dt = DateTime(tempYear, m, 1);
+                final isSelected =
+                    tempYear == _selectedMonth.year && m == _selectedMonth.month;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => Navigator.pop(ctx, dt),
+                  child: Container(
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? const Color(0xFF2563EB)
+                          : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      DateFormat('MMM').format(dt),
+                      style: TextStyle(
+                        color: isSelected ? Colors.white : const Color(0xFF1E293B),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
         ),
       ),
     );
+
+    if (result != null) {
+      setState(() {
+        _selectedMonth = result;
+        final daysInNewMonth = DateTime(result.year, result.month + 1, 0).day;
+        final clampedDay = _selectedDate.day.clamp(1, daysInNewMonth);
+        _selectedDate = DateTime(result.year, result.month, clampedDay);
+        _weekStartSaturday = _saturdayOfWeek(_selectedDate);
+      });
+      await _loadAttendanceWindow(showSpinner: true);
+    }
   }
 
-  Future<void> _checkAndLoadAttendance(String className, DateTime date) async {
-    setState(() => _isLoading = true);
-    String formattedDate = DateFormat('yyyy-MM-dd').format(date);
-    final existingData = await ApiService.getDailyReport(className, formattedDate);
-
+  void _resetToToday() {
+    final now = DateTime.now();
     setState(() {
-      selectedClass = className;
-      _isLoading = false;
-      if (existingData.isNotEmpty) {
-        displayList = existingData.map((h) => {"name": h['student_name'], "isPresent": h['status'] == 'Present', "remarks": h['remarks'] ?? ""}).toList();
-      } else {
-        displayList = allStudentsFromDb.where((s) => s['class'] == className).map((s) => {"name": s['name'], "isPresent": true, "remarks": ""}).toList();
-      }
+      _selectedDate = DateTime(now.year, now.month, now.day);
+      _selectedMonth = DateTime(now.year, now.month, 1);
+      _weekStartSaturday = _saturdayOfWeek(_selectedDate);
     });
+    _loadAttendanceWindow(showSpinner: true);
+  }
+
+  void _shiftWeek(int deltaDays) {
+    setState(() {
+      _weekStartSaturday = _weekStartSaturday.add(Duration(days: deltaDays));
+      _selectedDate = _weekStartSaturday;
+      _selectedMonth = DateTime(_weekStartSaturday.year, _weekStartSaturday.month, 1);
+    });
+    _loadAttendanceWindow(showSpinner: true);
+  }
+
+  Future<void> _printAttendancePdf() async {
+    final students = _filteredStudents;
+    final weekDays = _weekDays;
+    final stats = _overallMonthlyStats();
+    final totalP = stats['present'] ?? 0;
+    final totalA = stats['absent'] ?? 0;
+    final pct = (totalP + totalA) == 0 ? 0 : ((totalP / (totalP + totalA)) * 100).round();
+    final classLabel = _selectedClass ?? 'Dhammaan Fasallada';
+    final monthLabel = DateFormat('MMMM yyyy').format(_selectedMonth);
+    final weekRangeLabel =
+        'Sabti ${DateFormat('dd/MM').format(weekDays.first)} - Khamiis ${DateFormat('dd/MM').format(weekDays.last)}';
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(20),
+        build: (ctx) => [
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'WARBIXINTA XAADIRISKA ARDAYDA',
+                    style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: PdfColors.blue900),
+                  ),
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    'Fasalka: $classLabel   |   Bisha: $monthLabel   |   Todobaadka: $weekRangeLabel',
+                    style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+                  ),
+                ],
+              ),
+              pw.Container(
+                padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.blue50,
+                  borderRadius: pw.BorderRadius.circular(6),
+                  border: pw.Border.all(color: PdfColors.blue200),
+                ),
+                child: pw.Text(
+                  'Joogay: $totalP casho  |  Maqnaa: $totalA casho  |  Heerka: $pct%',
+                  style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold, color: PdfColors.blue900),
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 12),
+          pw.Table.fromTextArray(
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: PdfColors.white),
+            headerDecoration: const pw.BoxDecoration(color: PdfColors.blue800),
+            cellStyle: const pw.TextStyle(fontSize: 8.5),
+            cellAlignment: pw.Alignment.center,
+            headerAlignment: pw.Alignment.center,
+            columnWidths: _activeTab == 2
+                ? {
+                    0: const pw.FixedColumnWidth(26),
+                    1: const pw.FlexColumnWidth(2.6),
+                    2: const pw.FlexColumnWidth(1.2),
+                    3: const pw.FlexColumnWidth(1),
+                    4: const pw.FlexColumnWidth(1),
+                    5: const pw.FlexColumnWidth(0.9),
+                  }
+                : {
+                    0: const pw.FixedColumnWidth(24),
+                    1: const pw.FlexColumnWidth(2.4),
+                    2: const pw.FlexColumnWidth(0.9),
+                    3: const pw.FixedColumnWidth(44),
+                    4: const pw.FixedColumnWidth(44),
+                    5: const pw.FixedColumnWidth(44),
+                    6: const pw.FixedColumnWidth(44),
+                    7: const pw.FixedColumnWidth(44),
+                    8: const pw.FixedColumnWidth(44),
+                    9: const pw.FixedColumnWidth(58),
+                    10: const pw.FixedColumnWidth(58),
+                    11: const pw.FixedColumnWidth(36),
+                  },
+            headers: _activeTab == 2
+                ? ['#', 'Ardayga', 'Fasalka', 'Joogay (Bishan)', 'Maqnaa (Bishan)', '%']
+                : [
+                    '#',
+                    'Ardayga',
+                    'Fasalka',
+                    ...weekDays.map((d) => '${_somaliWeekdayLabel(d)}\n${DateFormat('dd/MM').format(d)}'),
+                    'Joogay\n(Bishan)',
+                    'Maqnaa\n(Bishan)',
+                    '%',
+                  ],
+            data: List.generate(students.length, (idx) {
+              final s = students[idx];
+              final st = _studentMonthlyStats(s);
+              final p = st['present'] ?? 0;
+              final a = st['absent'] ?? 0;
+              final spct = (p + a) == 0 ? 0 : ((p / (p + a)) * 100).round();
+
+              if (_activeTab == 2) {
+                return [
+                  '${idx + 1}',
+                  s.name,
+                  s.className,
+                  '$p casho',
+                  '$a casho',
+                  '$spct%',
+                ];
+              }
+
+              final dayCells = weekDays.map((d) {
+                final v = _attendanceMap[_cellKey(s.name, s.className, _ymd(d))]?['status'];
+                if (v == 'Present') return 'P';
+                if (v == 'Absent') return 'X';
+                return '-';
+              }).toList();
+
+              return [
+                '${idx + 1}',
+                s.name,
+                s.className,
+                ...dayCells,
+                '$p casho',
+                '$a casho',
+                '$spct%',
+              ];
+            }),
+          ),
+        ],
+      ),
+    );
+
+    await Printing.layoutPdf(
+      onLayout: (format) async => doc.save(),
+      name: 'xaadiris_${DateFormat('yyyy_MM').format(_selectedMonth)}.pdf',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final isMobile = width < 760;
+
     return Scaffold(
-      backgroundColor: const Color(0xFFF3F6FF),
-      body: _isLoading 
-        ? const Center(child: CircularProgressIndicator()) 
-        : Column(
-            children: [
-              _buildModeButtons(),
-              _buildClassSelector(),
-              _buildDateTimeInfo(),
-              Expanded(child: displayList.isEmpty ? _buildEmptyState() : _buildStudentList()),
-            ],
-          ),
-      floatingActionButton: (displayList.isNotEmpty && !isUserRole) ? _buildSubmitFab() : null,
+      backgroundColor: const Color(0xFFF4F7FB),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
+          : RefreshIndicator(
+              onRefresh: () => _loadAttendanceWindow(showSpinner: true),
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isMobile ? 12 : 20,
+                  vertical: 14,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildTopInfoAndPrintRow(isMobile),
+                    const SizedBox(height: 12),
+                    _buildFilterCard(width),
+                    const SizedBox(height: 14),
+                    _buildTabStrip(isMobile),
+                    const SizedBox(height: 14),
+                    _buildKpiCards(width),
+                    const SizedBox(height: 14),
+                    if (_activeTab == 0) ...[
+                      _buildWeekNavAndLegend(isMobile),
+                      const SizedBox(height: 12),
+                      _buildWeeklyGridCard(),
+                    ] else if (_activeTab == 1) ...[
+                      _buildDailyCheckView(isMobile),
+                    ] else ...[
+                      _buildMonthlyReportView(isMobile),
+                    ],
+                    const SizedBox(height: 24),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
-  Widget _buildModeButtons() {
-    if (isUserRole) {
-      return Container(
-        margin: const EdgeInsets.all(15),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: Colors.indigo.withOpacity(0.08),
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: Colors.indigo.withOpacity(0.2)),
-        ),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+  Widget _buildTopInfoAndPrintRow(bool isMobile) {
+    final subtitle = Text(
+      'Taariikhda & Bisha si toos ah (Automatic) ayay u soo baxaan maalin walba — Dooro ama Tick saar, ka dibna daabac',
+      style: TextStyle(
+        color: const Color(0xFF64748B),
+        fontSize: isMobile ? 12 : 12.5,
+        height: 1.35,
+      ),
+    );
+
+    final printBtn = ElevatedButton.icon(
+      onPressed: _printAttendancePdf,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xFF2563EB),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      icon: const Icon(Icons.print_outlined, size: 17),
+      label: const Text(
+        'Daabac (Print)',
+        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+      ),
+    );
+
+    if (isMobile) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          subtitle,
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              printBtn,
+              if (_isRefreshing || _isBulkSaving) ...[
+                const SizedBox(width: 12),
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ]
+            ],
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(child: subtitle),
+        const SizedBox(width: 16),
+        if (_isRefreshing || _isBulkSaving)
+          const Padding(
+            padding: EdgeInsets.only(right: 12),
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        printBtn,
+      ],
+    );
+  }
+
+  Widget _buildFilterCard(double width) {
+    final isNarrow = width < 820;
+    final fieldHeight = 38.0;
+
+    Widget labelWithIcon(IconData icon, String text) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.visibility, color: Colors.indigo, size: 20),
-            SizedBox(width: 8),
+            Icon(icon, size: 13.5, color: const Color(0xFF2563EB)),
+            const SizedBox(width: 5),
             Text(
-              "Attendance Records (Read-Only)",
-              style: TextStyle(color: Colors.indigo, fontWeight: FontWeight.bold, fontSize: 14),
+              text,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF1E293B),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final searchField = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        labelWithIcon(Icons.search, 'Raadi Arday'),
+        SizedBox(
+          height: fieldHeight,
+          child: TextField(
+            controller: _searchController,
+            onChanged: (v) => setState(() => _searchQuery = v),
+            style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+            decoration: InputDecoration(
+              hintText: 'Raadi magac ama ID...',
+              hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.4),
+              ),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final dateBox = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        labelWithIcon(Icons.calendar_today_outlined, 'Maalinta (Auto / Dooro)'),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _pickSingleDate,
+          child: Container(
+            height: fieldHeight,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  DateFormat('MM/dd/yyyy').format(_selectedDate),
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.calendar_today, size: 14, color: Color(0xFF475569)),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final monthBox = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        labelWithIcon(Icons.event_note_outlined, 'Bisha (Month)'),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _pickMonthDialog,
+          child: Container(
+            height: fieldHeight,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  DateFormat('MMMM yyyy').format(_selectedMonth),
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.calendar_today, size: 14, color: Color(0xFF475569)),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final classDropdown = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        labelWithIcon(Icons.school_outlined, 'Fasalka'),
+        Container(
+          height: fieldHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String?>(
+              isExpanded: true,
+              value: _selectedClass,
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+              items: [
+                const DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('Dhammaan Fasallada'),
+                ),
+                ..._activeClasses.map(
+                  (c) => DropdownMenuItem<String?>(value: c, child: Text(c)),
+                ),
+              ],
+              onChanged: (val) {
+                setState(() => _selectedClass = val);
+                _loadAttendanceWindow(showSpinner: true);
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final todayBtn = SizedBox(
+      height: fieldHeight,
+      child: OutlinedButton.icon(
+        onPressed: _resetToToday,
+        style: OutlinedButton.styleFrom(
+          backgroundColor: const Color(0xFFF8FAFC),
+          foregroundColor: const Color(0xFF1E293B),
+          side: const BorderSide(color: Color(0xFFCBD5E1)),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        icon: const Icon(Icons.today_outlined, size: 15, color: Color(0xFF2563EB)),
+        label: const Text(
+          'Maanta (Auto)',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+
+    final datePill = Container(
+      height: fieldHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFBFDBFE)),
+      ),
+      child: Text(
+        _somaliWeekdayPill(_selectedDate),
+        style: const TextStyle(
+          color: Color(0xFF1D4ED8),
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+      ),
+    );
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F172A).withOpacity(0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: isNarrow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                searchField,
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: dateBox),
+                    const SizedBox(width: 10),
+                    Expanded(child: monthBox),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                classDropdown,
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [todayBtn, datePill],
+                ),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(flex: 2, child: searchField),
+                const SizedBox(width: 12),
+                Expanded(flex: 2, child: dateBox),
+                const SizedBox(width: 12),
+                Expanded(flex: 2, child: monthBox),
+                const SizedBox(width: 12),
+                Expanded(flex: 2, child: classDropdown),
+                const SizedBox(width: 14),
+                todayBtn,
+                const SizedBox(width: 8),
+                datePill,
+              ],
+            ),
+    );
+  }
+
+  Widget _buildTabStrip(bool isMobile) {
+    final tabs = [
+      (0, Icons.calendar_view_week_rounded, 'Jadwalka Sabti–Khamiis'),
+      (1, Icons.search, 'Hubi Maalinta (${_ymd(_selectedDate)})'),
+      (2, Icons.insert_chart_outlined_rounded, 'Warbixinta Bisha (Print)'),
+    ];
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE2E8F0).withOpacity(0.55),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: tabs.map((t) {
+          final isActive = _activeTab == t.$1;
+          return InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _activeTab = t.$1),
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: isMobile ? 12 : 16,
+                vertical: 9,
+              ),
+              decoration: BoxDecoration(
+                color: isActive ? Colors.white : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: isActive
+                    ? Border.all(color: const Color(0xFFBFDBFE))
+                    : null,
+                boxShadow: isActive
+                    ? [
+                        BoxShadow(
+                          color: const Color(0xFF0F172A).withOpacity(0.05),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    t.$2,
+                    size: 16,
+                    color: isActive ? const Color(0xFF1D4ED8) : const Color(0xFF475569),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    t.$3,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                      color: isActive ? const Color(0xFF1D4ED8) : const Color(0xFF475569),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildKpiCards(double width) {
+    final stats = _overallMonthlyStats();
+    final present = stats['present'] ?? 0;
+    final absent = stats['absent'] ?? 0;
+    final rate = (present + absent) == 0 ? 0 : ((present / (present + absent)) * 100).round();
+    final ym = DateFormat('yyyy-MM').format(_selectedMonth);
+    final schoolDays = _schoolDaysInMonth(_selectedMonth);
+
+    final cards = [
+      _kpiCard(
+        gradient: const [Color(0xFF22C55E), Color(0xFF10B981)],
+        icon: Icons.check_box_rounded,
+        title: 'Joogay Bishan ($ym)',
+        value: '$present casho',
+        subtitle: 'Wadarta maalmaha la xaadiray',
+      ),
+      _kpiCard(
+        gradient: const [Color(0xFFF97316), Color(0xFFF59E0B)],
+        icon: Icons.close_rounded,
+        iconBgColor: const Color(0xFFEF4444),
+        title: 'Maqnaa Bishan',
+        value: '$absent casho',
+        subtitle: 'Wadarta maalmaha la maqnaa',
+      ),
+      _kpiCard(
+        gradient: const [Color(0xFF3B82F6), Color(0xFF0284C7)],
+        icon: Icons.bar_chart_rounded,
+        title: 'Heerka Xaadiriska Bisha',
+        value: '$rate%',
+        subtitle: 'Maalmaha waxbarashada: $schoolDays casho',
+      ),
+    ];
+
+    if (width < 760) {
+      return Column(
+        children: [
+          cards[0],
+          const SizedBox(height: 10),
+          cards[1],
+          const SizedBox(height: 10),
+          cards[2],
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(child: cards[0]),
+        const SizedBox(width: 14),
+        Expanded(child: cards[1]),
+        const SizedBox(width: 14),
+        Expanded(child: cards[2]),
+      ],
+    );
+  }
+
+  Widget _kpiCard({
+    required List<Color> gradient,
+    required IconData icon,
+    required String title,
+    required String value,
+    required String subtitle,
+    Color? iconBgColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: gradient,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: gradient.first.withOpacity(0.24),
+            blurRadius: 12,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.22),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              icon,
+              color: iconBgColor ?? Colors.white,
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(0.92),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    height: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(0.88),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWeekNavAndLegend(bool isMobile) {
+    final days = _weekDays;
+    final rangeLabel =
+        'Sabti ${DateFormat('dd/MM').format(days.first)} – Khamiis ${DateFormat('dd/MM').format(days.last)}';
+
+    final navRow = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton(
+          onPressed: () => _shiftWeek(-7),
+          style: OutlinedButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: const Color(0xFF1E293B),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          child: const Text('◄ Todobaadkii Hore', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFEFF6FF),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFBFDBFE)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.date_range_outlined, size: 15, color: Color(0xFF2563EB)),
+              const SizedBox(width: 6),
+              Text(
+                rangeLabel,
+                style: const TextStyle(
+                  color: Color(0xFF1E3A8A),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+        OutlinedButton(
+          onPressed: () => _shiftWeek(7),
+          style: OutlinedButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: const Color(0xFF1E293B),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          child: const Text('Todobaadka Xiga ►', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
+      ],
+    );
+
+    final legend = Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text('✓', style: TextStyle(color: Color(0xFF16A34A), fontWeight: FontWeight.bold, fontSize: 13)),
+        const Text('Joogay', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+        const Text('|', style: TextStyle(color: Color(0xFFCBD5E1))),
+        const Text('✕', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.bold, fontSize: 13)),
+        const Text('Maqnaa', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+        const Text('|', style: TextStyle(color: Color(0xFFCBD5E1))),
+        const Icon(Icons.check_box_outline_blank, size: 14, color: Color(0xFF94A3B8)),
+        const Text('Dhawriman', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+        const Text('|', style: TextStyle(color: Color(0xFFCBD5E1))),
+        const Text('Guji si aad tick u saarto', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+      ],
+    );
+
+    if (isMobile) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [navRow, const SizedBox(height: 8), legend],
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(child: navRow),
+        const SizedBox(width: 12),
+        legend,
+      ],
+    );
+  }
+
+  Widget _buildWeeklyGridCard() {
+    final students = _filteredStudents;
+    final days = _weekDays;
+    final selectedYmd = _ymd(_selectedDate);
+
+    if (students.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(36),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+        ),
+        child: const Column(
+          children: [
+            Icon(Icons.groups_outlined, size: 42, color: Color(0xFF94A3B8)),
+            SizedBox(height: 10),
+            Text(
+              'Arday lama helin fasalkan ama raadintaada',
+              style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -133,163 +1376,675 @@ class _AttendancePageState extends State<AttendancePage> {
     }
 
     return Container(
-      margin: const EdgeInsets.all(15),
-      padding: const EdgeInsets.all(5),
-      decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(15)),
-      child: Row(
-        children: [
-          _modeBtn("New", !_isHistoryMode, () => setState(() => _isHistoryMode = false)),
-          _modeBtn("History", _isHistoryMode, () => setState(() => _isHistoryMode = true)),
-        ],
-      ),
-    );
-  }
-
-  Widget _modeBtn(String label, bool isActive, VoidCallback onTap) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(color: isActive ? Colors.indigo : Colors.transparent, borderRadius: BorderRadius.circular(12)),
-          child: Center(child: Text(label, style: TextStyle(color: isActive ? Colors.white : Colors.black54, fontWeight: FontWeight.bold))),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildClassSelector() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 15),
-      child: DropdownButtonFormField<String>(
-        value: selectedClass,
-        decoration: InputDecoration(
-          hintText: "Select Class", filled: true, fillColor: Colors.white,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: BorderSide.none),
-          prefixIcon: const Icon(Icons.school, color: Colors.indigo),
-        ),
-        items: activeClasses.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
-        onChanged: (val) => val != null ? _checkAndLoadAttendance(val, selectedDate) : null,
-      ),
-    );
-  }
-
-  Widget _buildDateTimeInfo() {
-    return Padding(
-      padding: const EdgeInsets.all(15),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(selectedMonth, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.indigo)),
-            Text(DateFormat('EEEE, dd MMM').format(selectedDate), style: const TextStyle(color: Colors.grey)),
-          ]),
-          IconButton(
-            icon: const Icon(Icons.calendar_today, color: Colors.indigo),
-            onPressed: () async {
-              DateTime? p = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2024), lastDate: DateTime.now());
-              if (p != null) { setState(() => selectedDate = p); if (selectedClass != null) _checkAndLoadAttendance(selectedClass!, p); }
-            },
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStudentList() {
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-      itemCount: displayList.length,
-      itemBuilder: (context, index) {
-        final s = displayList[index];
-        bool isPresent = s['isPresent'];
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: isPresent ? Colors.green.withOpacity(0.3) : Colors.red.withOpacity(0.3)),
-            boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 10, offset: const Offset(0, 4))],
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F172A).withOpacity(0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
           ),
-          child: Column(
-            children: [
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: isPresent ? Colors.green.withOpacity(0.1) : Colors.red.withOpacity(0.1),
-                  child: Icon(isPresent ? Icons.person : Icons.person_off, color: isPresent ? Colors.green : Colors.red),
-                ),
-                title: Text(s['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(isPresent ? "Present" : "Absent", style: TextStyle(color: isPresent ? Colors.green : Colors.red, fontWeight: FontWeight.w600)),
-                trailing: isUserRole 
-                  ? Icon(
-                      isPresent ? Icons.check_circle : Icons.cancel,
-                      color: isPresent ? Colors.green : Colors.red,
-                      size: 28,
-                    )
-                  : IconButton(
-                      onPressed: () => setState(() => s['isPresent'] = !isPresent),
-                      icon: Icon(
-                        isPresent ? Icons.check_circle : Icons.cancel,
-                        color: isPresent ? Colors.green : Colors.red,
-                        size: 32,
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: LayoutBuilder(
+          builder: (ctx, constraints) {
+            final tableWidth = constraints.maxWidth < 940 ? 940.0 : constraints.maxWidth;
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: tableWidth,
+                child: Column(
+                  children: [
+                    // Header Row
+                    Container(
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFF8FAFC),
+                        border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 210,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            child: const Text(
+                              'Ardayga',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
+                                color: Color(0xFF334155),
+                              ),
+                            ),
+                          ),
+                          ...days.map((d) {
+                            final isSelectedDay = _ymd(d) == selectedYmd;
+                            return Expanded(
+                              child: Container(
+                                color: isSelectedDay ? const Color(0xFFEFF6FF) : Colors.transparent,
+                                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      _somaliWeekdayLabel(d),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
+                                        color: isSelectedDay
+                                            ? const Color(0xFF1D4ED8)
+                                            : const Color(0xFF1E293B),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      DateFormat('dd/MM').format(d),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: isSelectedDay
+                                            ? const Color(0xFF2563EB)
+                                            : const Color(0xFF64748B),
+                                      ),
+                                    ),
+                                    if (!isUserRole) ...[
+                                      const SizedBox(height: 4),
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(6),
+                                        onTap: _isBulkSaving
+                                            ? null
+                                            : () => _markAllForDay(d, present: true),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                          child: Text(
+                                            '✓ Dhammaan',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: isSelectedDay
+                                                  ? const Color(0xFF1D4ED8)
+                                                  : const Color(0xFF2563EB),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          }),
+                          const SizedBox(
+                            width: 105,
+                            child: Center(
+                              child: Text(
+                                'Joogay (Bishan)',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(
+                            width: 105,
+                            child: Center(
+                              child: Text(
+                                'Maqnaa (Bishan)',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(
+                            width: 64,
+                            child: Center(
+                              child: Text(
+                                '%',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-              ),
-              // Faallada waa ay muuqataa KALIYA haddii ardaygu maqan yahay
-              if (!isPresent)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 5),
-                  child: isUserRole
-                    ? (s['remarks'] != null && s['remarks'].toString().isNotEmpty)
-                      ? Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(8)),
+                    // Student Rows
+                    ...List.generate(students.length, (index) {
+                      final s = students[index];
+                      final st = _studentMonthlyStats(s);
+                      final pCount = st['present'] ?? 0;
+                      final aCount = st['absent'] ?? 0;
+                      final pct = (pCount + aCount) == 0
+                          ? 0
+                          : ((pCount / (pCount + aCount)) * 100).round();
+
+                      return Container(
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border(
+                            bottom: BorderSide(
+                              color: index == students.length - 1
+                                  ? Colors.transparent
+                                  : const Color(0xFFF1F5F9),
+                            ),
+                          ),
+                        ),
+                        child: IntrinsicHeight(
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const Icon(Icons.info_outline, size: 16, color: Colors.red),
-                              const SizedBox(width: 6),
-                              Expanded(child: Text("Sababta: ${s['remarks']}", style: const TextStyle(color: Colors.red, fontSize: 12))),
+                              // Ardayga cell
+                              Container(
+                                width: 210,
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      s.name,
+                                      style: const TextStyle(
+                                        color: Color(0xFF1E3A8A),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12.5,
+                                        height: 1.25,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '${_studentCode(s)} • Fasalka ${s.className}',
+                                      style: const TextStyle(
+                                        color: Color(0xFF64748B),
+                                        fontSize: 10.8,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // 6 Day Ticks
+                              ...days.map((d) {
+                                final dYmd = _ymd(d);
+                                final isSelectedDay = dYmd == selectedYmd;
+                                final key = _cellKey(s.name, s.className, dYmd);
+                                final status = _attendanceMap[key]?['status'];
+                                final isSaving = _savingKeys.contains(key);
+
+                                return Expanded(
+                                  child: Container(
+                                    color: isSelectedDay
+                                        ? const Color(0xFFEFF6FF)
+                                        : Colors.transparent,
+                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: isUserRole ? null : () => _toggleCell(s, d),
+                                      child: _buildStatusBox(status, isSaving: isSaving),
+                                    ),
+                                  ),
+                                );
+                              }),
+                              // Joogay (Bishan) pill
+                              SizedBox(
+                                width: 105,
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFDCFCE7),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '$pCount casho',
+                                      style: const TextStyle(
+                                        color: Color(0xFF15803D),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Maqnaa (Bishan) pill
+                              SizedBox(
+                                width: 105,
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFEE2E2),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '$aCount casho',
+                                      style: const TextStyle(
+                                        color: Color(0xFFDC2626),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // %
+                              SizedBox(
+                                width: 64,
+                                child: Center(
+                                  child: Text(
+                                    '$pct%',
+                                    style: const TextStyle(
+                                      color: Color(0xFF0F172A),
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
-                        )
-                      : const SizedBox.shrink()
-                    : TextField(
-                        onChanged: (v) => s['remarks'] = v,
-                        controller: TextEditingController(text: s['remarks']),
-                        decoration: InputDecoration(
-                          hintText: "Reason for absence...",
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          prefixIcon: const Icon(Icons.edit_note, size: 20, color: Colors.red),
-                          filled: true,
-                          fillColor: Colors.red.shade50,
                         ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusBox(String? status, {bool isSaving = false}) {
+    Color bg;
+    Color border;
+    Widget child;
+
+    if (status == 'Present') {
+      bg = const Color(0xFFDCFCE7);
+      border = const Color(0xFF86EFAC);
+      child = const Icon(Icons.check_rounded, size: 17, color: Color(0xFF16A34A));
+    } else if (status == 'Absent') {
+      bg = const Color(0xFFFEE2E2);
+      border = const Color(0xFFFCA5A5);
+      child = const Icon(Icons.close_rounded, size: 16, color: Color(0xFFDC2626));
+    } else {
+      bg = Colors.white;
+      border = const Color(0xFFCBD5E1);
+      child = const SizedBox.shrink();
+    }
+
+    return Container(
+      width: 30,
+      height: 30,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border, width: 1.2),
+      ),
+      child: isSaving
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : child,
+    );
+  }
+
+  // Tab 2: Hubi Maalinta (Single-day inspection + remarks)
+  Widget _buildDailyCheckView(bool isMobile) {
+    final students = _filteredStudents;
+    final ymd = _ymd(_selectedDate);
+    int dayPresent = 0;
+    int dayAbsent = 0;
+    int dayUnmarked = 0;
+
+    for (final s in students) {
+      final st = _attendanceMap[_cellKey(s.name, s.className, ymd)]?['status'];
+      if (st == 'Present') {
+        dayPresent++;
+      } else if (st == 'Absent') {
+        dayAbsent++;
+      } else {
+        dayUnmarked++;
+      }
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Hubinta Maalinta: ${_somaliWeekdayPill(_selectedDate)}',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0F172A),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Joogay: $dayPresent  •  Maqnaa: $dayAbsent  •  Dhawriman: $dayUnmarked',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+              if (!isUserRole)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _isBulkSaving
+                          ? null
+                          : () => _markAllForDay(_selectedDate, present: true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
                       ),
-                )
+                      icon: const Icon(Icons.done_all, size: 16),
+                      label: const Text('Dhammaan Joogay', style: TextStyle(fontSize: 12)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _isBulkSaving
+                          ? null
+                          : () => _markAllForDay(_selectedDate, present: false),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFDC2626),
+                        side: const BorderSide(color: Color(0xFFFCA5A5)),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                      ),
+                      icon: const Icon(Icons.close, size: 16),
+                      label: const Text('Dhammaan Maqnaa', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
             ],
           ),
-        );
-      },
+          const Divider(height: 24, color: Color(0xFFE2E8F0)),
+          if (students.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(
+                child: Text('Arday lama helin', style: TextStyle(color: Color(0xFF64748B))),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: students.length,
+              separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+              itemBuilder: (ctx, i) {
+                final s = students[i];
+                final entry = _attendanceMap[_cellKey(s.name, s.className, ymd)];
+                final status = entry?['status'];
+                final remarks = entry?['remarks'] ?? '';
+
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.name,
+                              style: const TextStyle(
+                                color: Color(0xFF1E3A8A),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                            Text(
+                              '${_studentCode(s)} • Fasalka ${s.className}'
+                              '${remarks.isNotEmpty ? " • Sabab: $remarks" : ""}',
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!isUserRole) ...[
+                        _dayChoiceChip(
+                          label: 'Joogay',
+                          selected: status == 'Present',
+                          activeColor: const Color(0xFF16A34A),
+                          activeBg: const Color(0xFFDCFCE7),
+                          onTap: () => _setStudentStatusForDay(
+                            s,
+                            _selectedDate,
+                            status: 'Present',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _dayChoiceChip(
+                          label: 'Maqnaa',
+                          selected: status == 'Absent',
+                          activeColor: const Color(0xFFDC2626),
+                          activeBg: const Color(0xFFFEE2E2),
+                          onTap: () => _promptReasonAndMarkAbsent(s, _selectedDate, remarks),
+                        ),
+                      ] else
+                        _buildStatusBox(status),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 
-  Widget _buildEmptyState() => const Center(child: Text("Select a class to load student records", style: TextStyle(color: Colors.grey)));
-
-  Widget _buildSubmitFab() {
-    return FloatingActionButton.extended(
-      backgroundColor: Colors.indigo,
-      onPressed: _isSubmitting ? null : _submitAttendance,
-      label: _isSubmitting ? const CircularProgressIndicator(color: Colors.white) : const Text("Save Attendance", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      icon: const Icon(Icons.cloud_upload, color: Colors.white),
+  Widget _dayChoiceChip({
+    required String label,
+    required bool selected,
+    required Color activeColor,
+    required Color activeBg,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? activeBg : const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: selected ? activeColor : const Color(0xFFE2E8F0)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? activeColor : const Color(0xFF64748B),
+          ),
+        ),
+      ),
     );
   }
 
-  Future<void> _submitAttendance() async {
-    setState(() => _isSubmitting = true);
-    bool ok = await ApiService.submitAttendance(displayList, selectedClass!, selectedMonth, DateFormat('yyyy-MM-dd').format(selectedDate));
-    setState(() => _isSubmitting = false);
-    if (ok) _showStatusDialog("Success", "Xogtii waa la kaydiyey!", Colors.green, Icons.done_all);
+  Future<void> _promptReasonAndMarkAbsent(
+    StudentModel s,
+    DateTime day,
+    String existingReason,
+  ) async {
+    final ctrl = TextEditingController(text: existingReason);
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Text('Maqnaanshaha: ${s.name}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: 'Sababta maqnaanshaha (ikhtiyaari)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Ka noqo')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626), foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Kaydi Maqan'),
+          ),
+        ],
+      ),
+    );
+    if (reason != null) {
+      await _setStudentStatusForDay(s, day, status: 'Absent', remarks: reason);
+    }
+  }
+
+  // Tab 3: Warbixinta Bisha (Print)
+  Widget _buildMonthlyReportView(bool isMobile) {
+    final students = _filteredStudents;
+    final monthName = DateFormat('MMMM yyyy').format(_selectedMonth);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Warbixinta Bisha: $monthName',
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0F172A),
+                    ),
+                  ),
+                  Text(
+                    'Fasalka: ${_selectedClass ?? "Dhammaan Fasallada"}  •  Ardayda: ${students.length}',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+              ElevatedButton.icon(
+                onPressed: _printAttendancePdf,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF2563EB),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                label: const Text('Daabac Warbixinta Bisha (PDF)', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (students.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(
+                child: Text('Arday lama helin', style: TextStyle(color: Color(0xFF64748B))),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                headingRowColor: WidgetStateProperty.all(const Color(0xFFF8FAFC)),
+                columns: const [
+                  DataColumn(label: Text('#', style: TextStyle(fontWeight: FontWeight.bold))),
+                  DataColumn(label: Text('Ardayga', style: TextStyle(fontWeight: FontWeight.bold))),
+                  DataColumn(label: Text('Fasalka', style: TextStyle(fontWeight: FontWeight.bold))),
+                  DataColumn(label: Text('Joogay (Bishan)', style: TextStyle(fontWeight: FontWeight.bold))),
+                  DataColumn(label: Text('Maqnaa (Bishan)', style: TextStyle(fontWeight: FontWeight.bold))),
+                  DataColumn(label: Text('Heerka (%)', style: TextStyle(fontWeight: FontWeight.bold))),
+                ],
+                rows: List.generate(students.length, (i) {
+                  final s = students[i];
+                  final st = _studentMonthlyStats(s);
+                  final p = st['present'] ?? 0;
+                  final a = st['absent'] ?? 0;
+                  final pct = (p + a) == 0 ? 0 : ((p / (p + a)) * 100).round();
+
+                  return DataRow(
+                    cells: [
+                      DataCell(Text('${i + 1}')),
+                      DataCell(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(s.name, style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF1E3A8A))),
+                            Text(_studentCode(s), style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                          ],
+                        ),
+                      ),
+                      DataCell(Text(s.className)),
+                      DataCell(
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(color: const Color(0xFFDCFCE7), borderRadius: BorderRadius.circular(8)),
+                          child: Text('$p casho', style: const TextStyle(color: Color(0xFF15803D), fontWeight: FontWeight.w700, fontSize: 11.5)),
+                        ),
+                      ),
+                      DataCell(
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(color: const Color(0xFFFEE2E2), borderRadius: BorderRadius.circular(8)),
+                          child: Text('$a casho', style: const TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700, fontSize: 11.5)),
+                        ),
+                      ),
+                      DataCell(Text('$pct%', style: const TextStyle(fontWeight: FontWeight.w800))),
+                    ],
+                  );
+                }),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }

@@ -11,4 +11,7 @@ router.get('/report/daily', attendanceController.getDailyReport);
 // 3. Get Monthly Summary
 router.get('/report/monthly', attendanceController.getSummary);
 
+// 4. Get Date Range Attendance (Weekly & Monthly Grid)
+router.get('/report/range', attendanceController.getRangeReport);
+
 module.exports = router;

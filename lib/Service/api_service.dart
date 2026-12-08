@@ -406,6 +406,57 @@ class ApiService {
     return map;
   }
 
+  static Future<List<Map<String, dynamic>>> getAttendanceRange(
+    String startDate,
+    String endDate, {
+    String? className,
+  }) async {
+    try {
+      final clsParam = (className != null && className.trim().isNotEmpty)
+          ? "&class_name=${Uri.encodeComponent(className.trim())}"
+          : "";
+      final uri = Uri.parse(
+        "$attendanceUrl/report/range?start_date=${Uri.encodeComponent(startDate)}&end_date=${Uri.encodeComponent(endDate)}$clsParam",
+      );
+      final response = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(response.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      log("Error fetching attendance range: $e");
+    }
+    return [];
+  }
+
+  static Future<bool> submitAttendanceBatch(
+    List<Map<String, dynamic>> entries, {
+    String className = '',
+    String month = '',
+    String date = '',
+  }) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse("$attendanceUrl/submit"),
+            headers: _headers,
+            body: jsonEncode({
+              "students": entries,
+              "class_name": className,
+              "month": month,
+              "date": date,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      return response.statusCode == 201 || response.statusCode == 200;
+    } catch (e) {
+      log("Error submitting attendance batch: $e");
+      return false;
+    }
+  }
+
   static Future<bool> registerTeacher(Map<String, String> teacher) async {
     _localTeachers.removeWhere((t) => t['name'] == teacher['name'] && t['phone'] == teacher['phone']);
     _localTeachers.insert(0, teacher);
