@@ -674,45 +674,48 @@ class _AttendancePageState extends State<AttendancePage> {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final isMobile = width < 760;
-
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7FB),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
-          : RefreshIndicator(
-              onRefresh: () => _loadAttendanceWindow(showSpinner: true),
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.symmetric(
-                  horizontal: isMobile ? 12 : 20,
-                  vertical: 14,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildTopInfoAndPrintRow(isMobile),
-                    const SizedBox(height: 12),
-                    _buildFilterCard(width),
-                    const SizedBox(height: 14),
-                    _buildTabStrip(isMobile),
-                    const SizedBox(height: 14),
-                    _buildKpiCards(width),
-                    const SizedBox(height: 14),
-                    if (_activeTab == 0) ...[
-                      _buildWeekNavAndLegend(isMobile),
-                      const SizedBox(height: 12),
-                      _buildWeeklyGridCard(),
-                    ] else if (_activeTab == 1) ...[
-                      _buildDailyCheckView(isMobile),
-                    ] else ...[
-                      _buildMonthlyReportView(isMobile),
-                    ],
-                    const SizedBox(height: 24),
-                  ],
-                ),
-              ),
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final isMobile = width < 760;
+                return RefreshIndicator(
+                  onRefresh: () => _loadAttendanceWindow(showSpinner: true),
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isMobile ? 12 : 20,
+                      vertical: 14,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildTopInfoAndPrintRow(isMobile),
+                        const SizedBox(height: 12),
+                        _buildFilterCard(width),
+                        const SizedBox(height: 14),
+                        _buildTabStrip(isMobile),
+                        const SizedBox(height: 14),
+                        _buildKpiCards(width),
+                        const SizedBox(height: 14),
+                        if (_activeTab == 0) ...[
+                          _buildWeekNavAndLegend(isMobile),
+                          const SizedBox(height: 12),
+                          _buildWeeklyGridCard(),
+                        ] else if (_activeTab == 1) ...[
+                          _buildDailyCheckView(isMobile),
+                        ] else ...[
+                          _buildMonthlyReportView(isMobile),
+                        ],
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
     );
   }
@@ -787,7 +790,8 @@ class _AttendancePageState extends State<AttendancePage> {
   }
 
   Widget _buildFilterCard(double width) {
-    final isNarrow = width < 820;
+    final isMobile = width < 680;
+    final isMedium = width >= 680 && width < 1080;
     final fieldHeight = 38.0;
 
     Widget labelWithIcon(IconData icon, String text) {
@@ -798,12 +802,16 @@ class _AttendancePageState extends State<AttendancePage> {
           children: [
             Icon(icon, size: 13.5, color: const Color(0xFF2563EB)),
             const SizedBox(width: 5),
-            Text(
-              text,
-              style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF1E293B),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1E293B),
+                ),
               ),
             ),
           ],
@@ -874,11 +882,15 @@ class _AttendancePageState extends State<AttendancePage> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  DateFormat('MM/dd/yyyy').format(_selectedDate),
-                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                Expanded(
+                  child: Text(
+                    DateFormat('MM/dd/yyyy').format(_selectedDate),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                  ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 const Icon(Icons.calendar_today, size: 14, color: Color(0xFF475569)),
               ],
             ),
@@ -906,11 +918,15 @@ class _AttendancePageState extends State<AttendancePage> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  DateFormat('MMMM yyyy').format(_selectedMonth),
-                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                Expanded(
+                  child: Text(
+                    DateFormat('MMMM yyyy').format(_selectedMonth),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF0F172A)),
+                  ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 const Icon(Icons.calendar_today, size: 14, color: Color(0xFF475569)),
               ],
             ),
@@ -940,10 +956,17 @@ class _AttendancePageState extends State<AttendancePage> {
               items: [
                 const DropdownMenuItem<String?>(
                   value: null,
-                  child: Text('Dhammaan Fasallada'),
+                  child: Text(
+                    'Dhammaan Fasallada',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 ..._activeClasses.map(
-                  (c) => DropdownMenuItem<String?>(value: c, child: Text(c)),
+                  (c) => DropdownMenuItem<String?>(
+                    value: c,
+                    child: Text(c, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
                 ),
               ],
               onChanged: (val) {
@@ -1009,7 +1032,7 @@ class _AttendancePageState extends State<AttendancePage> {
           ),
         ],
       ),
-      child: isNarrow
+      child: isMobile
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1032,22 +1055,47 @@ class _AttendancePageState extends State<AttendancePage> {
                 ),
               ],
             )
-          : Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(flex: 2, child: searchField),
-                const SizedBox(width: 12),
-                Expanded(flex: 2, child: dateBox),
-                const SizedBox(width: 12),
-                Expanded(flex: 2, child: monthBox),
-                const SizedBox(width: 12),
-                Expanded(flex: 2, child: classDropdown),
-                const SizedBox(width: 14),
-                todayBtn,
-                const SizedBox(width: 8),
-                datePill,
-              ],
-            ),
+          : isMedium
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(flex: 2, child: searchField),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 2, child: dateBox),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 2, child: monthBox),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 2, child: classDropdown),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.end,
+                      children: [todayBtn, datePill],
+                    ),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(flex: 2, child: searchField),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 2, child: dateBox),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 2, child: monthBox),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 2, child: classDropdown),
+                    const SizedBox(width: 14),
+                    todayBtn,
+                    const SizedBox(width: 8),
+                    datePill,
+                  ],
+                ),
     );
   }
 
@@ -1331,20 +1379,15 @@ class _AttendancePageState extends State<AttendancePage> {
       ],
     );
 
-    if (isMobile) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [navRow, const SizedBox(height: 8), legend],
-      );
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(child: navRow),
-        const SizedBox(width: 12),
-        legend,
-      ],
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [navRow, legend],
+      ),
     );
   }
 
