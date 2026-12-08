@@ -49,12 +49,16 @@ class _ExamReportPageState extends State<ExamReportPage> {
   final Map<int, List<Map<String, dynamic>>> _resultsByStudentId = {};
   // className.toLowerCase() -> (studentName.toLowerCase() -> absentDays)
   final Map<String, Map<String, int>> _absentCountsByClass = {};
+  late List<StudentModel> _students;
+  late List<String> _classes;
 
   @override
   void initState() {
     super.initState();
+    _students = List<StudentModel>.from(widget.allStudents);
+    _classes = List<String>.from(widget.availableClasses);
     selectedClass = widget.initialClass ??
-        (widget.availableClasses.isNotEmpty ? widget.availableClasses.first : null);
+        (_classes.isNotEmpty ? _classes.first : null);
     examType1 = widget.examTypes.isNotEmpty ? widget.examTypes.first : 'Monthly Exam';
     examType2 = widget.examTypes.length > 1 ? widget.examTypes[1] : examType1;
     _loadSchoolLogo();
@@ -139,7 +143,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
   }
 
   List<StudentModel> get _scopedStudents {
-    var list = widget.allStudents.where((s) {
+    var list = _students.where((s) {
       if (selectedClass == null) return true;
       return s.className.trim().toLowerCase() == selectedClass!.trim().toLowerCase();
     }).toList();
@@ -159,33 +163,70 @@ class _ExamReportPageState extends State<ExamReportPage> {
 
   List<String> get _scopedClasses {
     if (selectedClass != null) return [selectedClass!];
-    return widget.availableClasses;
+    return _classes;
   }
 
   Future<void> _fetchAllScopeResults() async {
     setState(() => isLoading = true);
+
+    try {
+      final freshStudents = await ApiService.getAllStudents(limit: 1000);
+      if (freshStudents.isNotEmpty) {
+        _students = freshStudents;
+        final existingLower = _classes.map((c) => c.trim().toLowerCase()).toSet();
+        for (final s in freshStudents) {
+          final c = s.className.trim();
+          if (c.isNotEmpty && !existingLower.contains(c.toLowerCase())) {
+            _classes.add(c);
+            existingLower.add(c.toLowerCase());
+          }
+        }
+      }
+    } catch (_) {}
+
     final targetStudents = selectedClass == null
-        ? widget.allStudents
-        : widget.allStudents
+        ? _students
+        : _students
             .where((s) => s.className.trim().toLowerCase() == selectedClass!.trim().toLowerCase())
             .toList();
 
-    // Fetch only students not yet loaded, in parallel batches of 15
-    final toFetch = targetStudents.where((s) {
-      final id = s.id ?? int.tryParse(s.idString) ?? 0;
-      return id > 0 && !_resultsByStudentId.containsKey(id);
-    }).toList();
-
-    const int batchSize = 15;
-    for (int i = 0; i < toFetch.length; i += batchSize) {
-      final chunk = toFetch.sublist(i, (i + batchSize).clamp(0, toFetch.length));
-      await Future.wait(chunk.map((s) async {
+    final allResults = await ApiService.getAllExamResults();
+    if (allResults != null) {
+      final grouped = <int, List<Map<String, dynamic>>>{};
+      for (final r in allResults) {
+        final rawId = r['student_id'];
+        final sid = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '') ?? 0;
+        if (sid > 0) {
+          grouped.putIfAbsent(sid, () => <Map<String, dynamic>>[]).add(r);
+        }
+      }
+      _resultsByStudentId
+        ..clear()
+        ..addAll(grouped);
+      for (final s in targetStudents) {
         final id = s.id ?? int.tryParse(s.idString) ?? 0;
         if (id > 0) {
-          final res = await ApiService.getStudentResults(id);
-          _resultsByStudentId[id] = res;
+          _resultsByStudentId.putIfAbsent(id, () => <Map<String, dynamic>>[]);
         }
-      }));
+      }
+    } else {
+      // Fallback: fetch only students not yet loaded in small batches
+      final toFetch = targetStudents.where((s) {
+        final id = s.id ?? int.tryParse(s.idString) ?? 0;
+        return id > 0 && !_resultsByStudentId.containsKey(id);
+      }).toList();
+
+      const int batchSize = 6;
+      for (int i = 0; i < toFetch.length; i += batchSize) {
+        final chunk = toFetch.sublist(i, (i + batchSize).clamp(0, toFetch.length));
+        await Future.wait(chunk.map((s) async {
+          final id = s.id ?? int.tryParse(s.idString) ?? 0;
+          if (id > 0) {
+            final res = await ApiService.getStudentResults(id);
+            _resultsByStudentId[id] = res;
+          }
+        }));
+      }
     }
 
     if (mounted) {
@@ -208,9 +249,11 @@ class _ExamReportPageState extends State<ExamReportPage> {
     final id = s.id ?? int.tryParse(s.idString) ?? 0;
     final results = _resultsByStudentId[id];
     if (results == null) return null;
+    final targetExam = examType.trim().toLowerCase();
+    final targetSubj = subject.trim().toLowerCase();
     for (final r in results) {
-      if ((r['exam_type']?.toString() ?? '') == examType &&
-          (r['subject']?.toString().toLowerCase() ?? '') == subject.toLowerCase()) {
+      if ((r['exam_type']?.toString().trim().toLowerCase() ?? '') == targetExam &&
+          (r['subject']?.toString().trim().toLowerCase() ?? '') == targetSubj) {
         final val = r['score'];
         if (val == null) return null;
         return (val is num) ? val : num.tryParse(val.toString());
@@ -356,7 +399,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                         underline: const SizedBox(),
                         items: [
                           const DropdownMenuItem<String?>(value: null, child: Text('All Classes')),
-                          ...widget.availableClasses.map((c) => DropdownMenuItem<String?>(value: c, child: Text(c))),
+                          ..._classes.map((c) => DropdownMenuItem<String?>(value: c, child: Text(c))),
                         ],
                         onChanged: (val) {
                           setState(() => selectedClass = val);
