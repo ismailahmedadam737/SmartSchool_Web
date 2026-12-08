@@ -30,8 +30,10 @@ class _AttendancePageState extends State<AttendancePage> {
   // Data State
   List<String> _activeClasses = [];
   List<StudentModel> _allStudents = [];
-  // key: "${studentLower}||${classLower}||yyyy-MM-dd" -> {'status': 'Present'|'Absent', 'remarks': '...'}
+  // Saved DB records: "${studentLower}||${classLower}||yyyy-MM-dd" -> {'status': 'Present'|'Absent', 'remarks': '...'}
   final Map<String, Map<String, String>> _attendanceMap = {};
+  // Draft ticks/absences before pressing Kaydi (Save)
+  final Map<String, Map<String, String>> _draftAttendance = {};
   // Fallback monthly summary when /report/range is not yet deployed: "${studentLower}||${classLower}" -> {'present': x, 'absent': y}
   final Map<String, Map<String, int>> _monthlyFallbackStats = {};
   bool _usingRangeEndpoint = false;
@@ -354,78 +356,193 @@ class _AttendancePageState extends State<AttendancePage> {
     if (isUserRole) return;
     final ymd = _ymd(day);
     final key = _cellKey(s.name, s.className, ymd);
-    if (_attendanceMap[key] != null) {
-      _showAlreadyMarkedNotice(s, day);
+
+    // 1. Haddii hore looga save gareeyey DB-ga -> mar labaad lama xaadirin karo
+    final savedEntry = _attendanceMap[key];
+    if (savedEntry != null) {
+      final savedRemarks = (savedEntry['remarks'] ?? '').trim();
+      final savedStatus = savedEntry['status'] == 'Present' ? 'Joogay' : 'Maqnaa';
+      final label = '${_somaliWeekdayLabel(day)} ${DateFormat('dd/MM/yyyy').format(day)}';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '✓ Waa la xaadiriyey — ${s.name} ($label: $savedStatus'
+              '${savedRemarks.isNotEmpty ? " • Sababta: $savedRemarks" : ""}). Mar labaad lama xaadirin karo.',
+            ),
+            backgroundColor: const Color(0xFF0284C7),
+            duration: const Duration(seconds: 3),
+          ),
+        );
       return;
     }
 
-    final reasonCtrl = TextEditingController();
-    final choice = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              s.name,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+    // 2. Marka hore wax tik ah ma saarna -> guji si aad tik (Present) u saarto
+    final draft = _draftAttendance[key];
+    if (draft == null) {
+      setState(() {
+        _draftAttendance[key] = {
+          'status': 'Present',
+          'remarks': '',
+          'studentName': s.name,
+          'className': s.className,
+          'date': ymd,
+        };
+      });
+      return;
+    }
+
+    // 3. Marka tik-ga (Present) laga qaado -> Sababta uu ku maqnaa ha soo baxdo!
+    if (draft['status'] == 'Present') {
+      final reasonCtrl = TextEditingController();
+      final action = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Sababta uu ku maqnaa',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFFDC2626)),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${s.name} • ${_somaliWeekdayPill(day)}',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+            ],
+          ),
+          content: TextField(
+            controller: reasonCtrl,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Sababta maqnaanshaha',
+              hintText: 'Tusaale: Xanuun, Safar, Iwm...',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              prefixIcon: const Icon(Icons.edit_note, color: Color(0xFFDC2626)),
             ),
-            const SizedBox(height: 2),
-            Text(
-              '${_somaliWeekdayPill(day)} • Fasalka ${s.className}',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
+              child: const Text('Ka noqo'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'clear'),
+              child: const Text('Nadiifi (☐)', style: TextStyle(color: Color(0xFF64748B))),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+              ),
+              onPressed: () => Navigator.pop(ctx, 'absent'),
+              icon: const Icon(Icons.close_rounded, size: 17),
+              label: const Text('Maqan (✕)'),
             ),
           ],
         ),
-        content: TextField(
-          controller: reasonCtrl,
-          decoration: InputDecoration(
-            labelText: 'Sababta maqnaanshaha (ikhtiyaari)',
-            hintText: 'Qor sababta haddii uu maqan yahay...',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            isDense: true,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Ka noqo'),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFDC2626),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-            ),
-            onPressed: () => Navigator.pop(ctx, {'status': 'Absent', 'remarks': reasonCtrl.text.trim()}),
-            icon: const Icon(Icons.close_rounded, size: 17),
-            label: const Text('Maqnaa'),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF16A34A),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-            ),
-            onPressed: () => Navigator.pop(ctx, {'status': 'Present', 'remarks': ''}),
-            icon: const Icon(Icons.check_rounded, size: 17),
-            label: const Text('Joogay'),
-          ),
-        ],
-      ),
-    );
-
-    if (choice != null) {
-      await _setStudentStatusForDay(
-        s,
-        day,
-        status: choice['status']!,
-        remarks: choice['remarks'] ?? '',
       );
+
+      if (action == 'absent') {
+        setState(() {
+          _draftAttendance[key] = {
+            'status': 'Absent',
+            'remarks': reasonCtrl.text.trim(),
+            'studentName': s.name,
+            'className': s.className,
+            'date': ymd,
+          };
+        });
+      } else if (action == 'clear') {
+        setState(() => _draftAttendance.remove(key));
+      }
+      return;
+    }
+
+    // 4. Haddii uu ku jiro draft 'Absent' -> dib ugu celi banaan (☐)
+    setState(() => _draftAttendance.remove(key));
+  }
+
+  Future<void> _saveDraftAttendance() async {
+    if (isUserRole || _draftAttendance.isEmpty || _isBulkSaving) return;
+
+    final entriesToSave = _draftAttendance.entries.toList();
+    final payload = <Map<String, dynamic>>[];
+
+    for (final e in entriesToSave) {
+      final v = e.value;
+      final dt = DateTime.tryParse(v['date'] ?? '') ?? _selectedDate;
+      payload.add({
+        'name': v['studentName'] ?? '',
+        'class_name': v['className'] ?? '',
+        'date': v['date'] ?? _ymd(_selectedDate),
+        'month': DateFormat('MMMM').format(dt),
+        'isPresent': v['status'] == 'Present',
+        'remarks': v['status'] == 'Absent' ? (v['remarks'] ?? '') : '',
+      });
+    }
+
+    setState(() => _isBulkSaving = true);
+    final res = await ApiService.submitAttendanceBatch(payload);
+    final ok = res['ok'] == true;
+
+    if (mounted) {
+      if (ok) {
+        setState(() {
+          for (final e in entriesToSave) {
+            final v = e.value;
+            final st = v['status'] ?? 'Present';
+            final rem = v['remarks'] ?? '';
+            final sName = v['studentName'] ?? '';
+            final cName = v['className'] ?? '';
+            final dtStr = v['date'] ?? '';
+            _attendanceMap[e.key] = {'status': st, 'remarks': rem};
+            _draftAttendance.remove(e.key);
+
+            final parsedDt = DateTime.tryParse(dtStr);
+            if (!_usingRangeEndpoint &&
+                parsedDt != null &&
+                parsedDt.year == _selectedMonth.year &&
+                parsedDt.month == _selectedMonth.month) {
+              final sk = '${sName.trim().toLowerCase()}||${cName.trim().toLowerCase()}';
+              final cur = Map<String, int>.from(_monthlyFallbackStats[sk] ?? {'present': 0, 'absent': 0});
+              if (st == 'Present') {
+                cur['present'] = (cur['present'] ?? 0) + 1;
+              } else {
+                cur['absent'] = (cur['absent'] ?? 0) + 1;
+              }
+              _monthlyFallbackStats[sk] = cur;
+            }
+          }
+          _isBulkSaving = false;
+        });
+
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('✓ ${entriesToSave.length} arday waa la kaydiyey — Waa la xaadiriyey!'),
+              backgroundColor: const Color(0xFF16A34A),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+      } else {
+        setState(() => _isBulkSaving = false);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Kaydinta way fashilantay, fadlan hubi internet-ka oo isku day mar kale'),
+              backgroundColor: Colors.red,
+            ),
+          );
+      }
     }
   }
 
@@ -519,14 +636,13 @@ class _AttendancePageState extends State<AttendancePage> {
     if (students.isEmpty) return;
 
     final ymd = _ymd(day);
-    final monthName = DateFormat('MMMM').format(day);
 
-    // Kaliya xaadiri ardayda aan weli la calaamadin (mar labaad ha xaadirin kuwa hore loo xaadiriyey)
-    final unmarked = students
+    // Kaliya calaamadee ardayda aan hore looga xaadirin (DB) ee banaan
+    final notSavedYet = students
         .where((s) => _attendanceMap[_cellKey(s.name, s.className, ymd)] == null)
         .toList();
 
-    if (unmarked.isEmpty) {
+    if (notSavedYet.isEmpty) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -541,66 +657,43 @@ class _AttendancePageState extends State<AttendancePage> {
       return;
     }
 
-    final entries = <Map<String, dynamic>>[];
+    int count = 0;
     setState(() {
-      _isBulkSaving = true;
-      for (final s in unmarked) {
+      for (final s in notSavedYet) {
         final key = _cellKey(s.name, s.className, ymd);
-        _attendanceMap[key] = {
-          'status': present ? 'Present' : 'Absent',
-          'remarks': '',
-        };
-        if (!_usingRangeEndpoint &&
-            day.year == _selectedMonth.year &&
-            day.month == _selectedMonth.month) {
-          final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
-          final cur = Map<String, int>.from(_monthlyFallbackStats[sk] ?? {'present': 0, 'absent': 0});
-          if (present) {
-            cur['present'] = (cur['present'] ?? 0) + 1;
-          } else {
-            cur['absent'] = (cur['absent'] ?? 0) + 1;
-          }
-          _monthlyFallbackStats[sk] = cur;
+        if (_draftAttendance[key] == null) {
+          _draftAttendance[key] = {
+            'status': present ? 'Present' : 'Absent',
+            'remarks': '',
+            'studentName': s.name,
+            'className': s.className,
+            'date': ymd,
+          };
+          count++;
         }
-        entries.add({
-          'name': s.name,
-          'class_name': s.className,
-          'date': ymd,
-          'month': monthName,
-          'isPresent': present,
-          'remarks': '',
-        });
       }
     });
 
-    final res = await ApiService.submitAttendanceBatch(
-      entries,
-      className: _selectedClass ?? '',
-      month: monthName,
-      date: ymd,
-    );
-    final ok = res['ok'] == true;
-
-    if (mounted) {
-      setState(() {
-        _isBulkSaving = false;
-        if (!ok) {
-          for (final s in unmarked) {
-            _attendanceMap.remove(_cellKey(s.name, s.className, ymd));
-          }
-        }
-      });
+    if (count == 0) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Ardayda weli lama kaydin — riix "Kaydi Xaadiriska" si aad u kaydiso'),
+            backgroundColor: Color(0xFF2563EB),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    } else {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             content: Text(
-              ok
-                  ? '✓ ${_somaliWeekdayLabel(day)} ($ymd): ${unmarked.length} arday waa la xaadiriyey!'
-                  : 'Kaydinta wadarta way fashilantay',
+              '✓ $count arday tik ayaa la saaray (${_somaliWeekdayLabel(day)}). Riix "Kaydi Xaadiriska" si aad u save gareyso.',
             ),
-            backgroundColor: ok ? const Color(0xFF16A34A) : Colors.red,
-            duration: const Duration(seconds: 2),
+            backgroundColor: const Color(0xFF16A34A),
+            duration: const Duration(seconds: 3),
           ),
         );
     }
@@ -908,6 +1001,24 @@ class _AttendancePageState extends State<AttendancePage> {
                 );
               },
             ),
+      floatingActionButton: (_draftAttendance.isNotEmpty && !isUserRole)
+          ? FloatingActionButton.extended(
+              onPressed: _isBulkSaving ? null : _saveDraftAttendance,
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+              icon: _isBulkSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cloud_done_outlined),
+              label: Text(
+                'Kaydi Xaadiriska (${_draftAttendance.length})',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            )
+          : null,
     );
   }
 
@@ -1002,6 +1113,24 @@ class _AttendancePageState extends State<AttendancePage> {
             ),
           ),
         onlineBadge,
+        if (_draftAttendance.isNotEmpty && !isUserRole) ...[
+          const SizedBox(width: 10),
+          ElevatedButton.icon(
+            onPressed: _isBulkSaving ? null : _saveDraftAttendance,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            icon: const Icon(Icons.save_outlined, size: 17),
+            label: Text(
+              'Kaydi (${_draftAttendance.length})',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+            ),
+          ),
+        ],
         const SizedBox(width: 10),
         printBtn,
       ],
@@ -1868,7 +1997,10 @@ class _AttendancePageState extends State<AttendancePage> {
                                 final dYmd = _ymd(d);
                                 final isSelectedDay = dYmd == selectedYmd;
                                 final key = _cellKey(s.name, s.className, dYmd);
-                                final status = _attendanceMap[key]?['status'];
+                                final savedStatus = _attendanceMap[key]?['status'];
+                                final draftEntry = _draftAttendance[key];
+                                final status = savedStatus ?? draftEntry?['status'];
+                                final isDraft = savedStatus == null && draftEntry != null;
                                 final isSaving = _savingKeys.contains(key);
 
                                 return Expanded(
@@ -1879,11 +2011,21 @@ class _AttendancePageState extends State<AttendancePage> {
                                     alignment: Alignment.center,
                                     padding: const EdgeInsets.symmetric(vertical: 10),
                                     child: Tooltip(
-                                      message: status != null ? 'Waa la xaadiriyey' : 'Guji si aad u xaadiriso',
+                                      message: savedStatus != null
+                                          ? 'Waa la xaadiriyey'
+                                          : isDraft
+                                              ? (status == 'Present'
+                                                  ? 'Guji si aad tick-ga uga qaaddo oo sababta u qorto'
+                                                  : 'Maqnaa (${draftEntry?['remarks'] ?? ''})')
+                                              : 'Guji si aad tick u saarto (Joogay)',
                                       child: InkWell(
                                         borderRadius: BorderRadius.circular(8),
                                         onTap: isUserRole ? null : () => _onGridCellTap(s, d),
-                                        child: _buildStatusBox(status, isSaving: isSaving),
+                                        child: _buildStatusBox(
+                                          status,
+                                          isSaving: isSaving,
+                                          isDraft: isDraft,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1960,18 +2102,18 @@ class _AttendancePageState extends State<AttendancePage> {
     );
   }
 
-  Widget _buildStatusBox(String? status, {bool isSaving = false}) {
+  Widget _buildStatusBox(String? status, {bool isSaving = false, bool isDraft = false}) {
     Color bg;
     Color border;
     Widget child;
 
     if (status == 'Present') {
       bg = const Color(0xFFDCFCE7);
-      border = const Color(0xFF86EFAC);
+      border = isDraft ? const Color(0xFF16A34A) : const Color(0xFF86EFAC);
       child = const Icon(Icons.check_rounded, size: 17, color: Color(0xFF16A34A));
     } else if (status == 'Absent') {
       bg = const Color(0xFFFEE2E2);
-      border = const Color(0xFFFCA5A5);
+      border = isDraft ? const Color(0xFFDC2626) : const Color(0xFFFCA5A5);
       child = const Icon(Icons.close_rounded, size: 16, color: Color(0xFFDC2626));
     } else {
       bg = Colors.white;
@@ -1986,7 +2128,7 @@ class _AttendancePageState extends State<AttendancePage> {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: border, width: 1.2),
+        border: Border.all(color: border, width: isDraft ? 1.8 : 1.2),
       ),
       child: isSaving
           ? const SizedBox(
@@ -2101,102 +2243,152 @@ class _AttendancePageState extends State<AttendancePage> {
               separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
               itemBuilder: (ctx, i) {
                 final s = students[i];
-                final entry = _attendanceMap[_cellKey(s.name, s.className, ymd)];
-                final status = entry?['status'];
-                final remarks = entry?['remarks'] ?? '';
+                final key = _cellKey(s.name, s.className, ymd);
+                final savedEntry = _attendanceMap[key];
+                final draftEntry = _draftAttendance[key];
+                final status = savedEntry?['status'] ?? draftEntry?['status'];
+                final remarks = savedEntry?['remarks'] ?? draftEntry?['remarks'] ?? '';
+                final isDraftAbsent = savedEntry == null && draftEntry?['status'] == 'Absent';
 
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              s.name,
-                              style: const TextStyle(
-                                color: Color(0xFF1E3A8A),
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              '${_studentCode(s)} • Fasalka ${s.className}'
-                              '${remarks.isNotEmpty ? " • Sabab: $remarks" : ""}',
-                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (!isUserRole) ...[
-                        if (status != null)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () => _showAlreadyMarkedNotice(s, _selectedDate),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: status == 'Present'
-                                    ? const Color(0xFFDCFCE7)
-                                    : const Color(0xFFFEE2E2),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: status == 'Present'
-                                      ? const Color(0xFF86EFAC)
-                                      : const Color(0xFFFCA5A5),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    status == 'Present' ? Icons.check_circle : Icons.cancel,
-                                    size: 14,
-                                    color: status == 'Present'
-                                        ? const Color(0xFF16A34A)
-                                        : const Color(0xFFDC2626),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.name,
+                                  style: const TextStyle(
+                                    color: Color(0xFF1E3A8A),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
                                   ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    status == 'Present'
-                                        ? 'Joogay • Waa la xaadiriyey'
-                                        : 'Maqnaa • Waa la xaadiriyey',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: status == 'Present'
-                                          ? const Color(0xFF15803D)
-                                          : const Color(0xFFDC2626),
+                                ),
+                                Text(
+                                  '${_studentCode(s)} • Fasalka ${s.className}'
+                                  '${remarks.isNotEmpty ? " • Sabab: $remarks" : ""}',
+                                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!isUserRole) ...[
+                            if (savedEntry != null)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _showAlreadyMarkedNotice(s, _selectedDate),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: savedEntry['status'] == 'Present'
+                                        ? const Color(0xFFDCFCE7)
+                                        : const Color(0xFFFEE2E2),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: savedEntry['status'] == 'Present'
+                                          ? const Color(0xFF86EFAC)
+                                          : const Color(0xFFFCA5A5),
                                     ),
                                   ),
-                                ],
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        savedEntry['status'] == 'Present'
+                                            ? Icons.check_circle
+                                            : Icons.cancel,
+                                        size: 14,
+                                        color: savedEntry['status'] == 'Present'
+                                            ? const Color(0xFF16A34A)
+                                            : const Color(0xFFDC2626),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        savedEntry['status'] == 'Present'
+                                            ? 'Joogay • Waa la xaadiriyey'
+                                            : 'Maqnaa • Waa la xaadiriyey',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: savedEntry['status'] == 'Present'
+                                              ? const Color(0xFF15803D)
+                                              : const Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  setState(() {
+                                    if (draftEntry == null) {
+                                      // Marka hore wax tik ah ma saarna -> guji si tick (Present) u saarto
+                                      _draftAttendance[key] = {
+                                        'status': 'Present',
+                                        'remarks': '',
+                                        'studentName': s.name,
+                                        'className': s.className,
+                                        'date': ymd,
+                                      };
+                                    } else if (draftEntry['status'] == 'Present') {
+                                      // Marka tick-ga laga qaado -> sababta uu ku maqnaa ha soo baxdo
+                                      _draftAttendance[key] = {
+                                        'status': 'Absent',
+                                        'remarks': '',
+                                        'studentName': s.name,
+                                        'className': s.className,
+                                        'date': ymd,
+                                      };
+                                    } else {
+                                      _draftAttendance.remove(key);
+                                    }
+                                  });
+                                },
+                                child: _buildStatusBox(status, isDraft: draftEntry != null),
                               ),
-                            ),
-                          )
-                        else ...[
-                          _dayChoiceChip(
-                            label: 'Joogay',
-                            selected: false,
-                            activeColor: const Color(0xFF16A34A),
-                            activeBg: const Color(0xFFDCFCE7),
-                            onTap: () => _setStudentStatusForDay(
-                              s,
-                              _selectedDate,
-                              status: 'Present',
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          _dayChoiceChip(
-                            label: 'Maqnaa',
-                            selected: false,
-                            activeColor: const Color(0xFFDC2626),
-                            activeBg: const Color(0xFFFEE2E2),
-                            onTap: () => _promptReasonAndMarkAbsent(s, _selectedDate, remarks),
-                          ),
+                          ] else
+                            _buildStatusBox(status),
                         ],
-                      ] else
-                        _buildStatusBox(status),
+                      ),
+                      // Marka tick laga qaado -> Sababta uu ku maqnaa ayaa soo baxaysa!
+                      if (isDraftAbsent && !isUserRole) ...[
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          initialValue: remarks,
+                          onChanged: (v) {
+                            _draftAttendance[key] = {
+                              'status': 'Absent',
+                              'remarks': v,
+                              'studentName': s.name,
+                              'className': s.className,
+                              'date': ymd,
+                            };
+                          },
+                          decoration: InputDecoration(
+                            hintText: 'Sababta uu ku maqnaa...',
+                            isDense: true,
+                            filled: true,
+                            fillColor: const Color(0xFFFEF2F2),
+                            prefixIcon: const Icon(Icons.edit_note, size: 18, color: Color(0xFFDC2626)),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: const BorderSide(color: Color(0xFFFCA5A5)),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: const BorderSide(color: Color(0xFFFCA5A5)),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 );
