@@ -14,4 +14,8 @@ router.get('/report/monthly', attendanceController.getSummary);
 // 4. Get Date Range Attendance (Weekly & Monthly Grid)
 router.get('/report/range', attendanceController.getRangeReport);
 
+// 5. All Reset dhammaan fasallada (Month-end / Full Reset)
+router.delete('/reset', attendanceController.resetAllAttendance);
+router.post('/reset', attendanceController.resetAllAttendance);
+
 module.exports = router;

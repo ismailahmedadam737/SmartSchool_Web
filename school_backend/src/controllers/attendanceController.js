@@ -85,3 +85,18 @@ exports.getRangeReport = async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 };
+
+// All Reset dhammaan fasallada (dhammaadka bisha ama reset guud)
+exports.resetAllAttendance = async (req, res) => {
+  try {
+    const tenantId = getTenantId(req);
+    const yearMonth = (req.body && req.body.year_month) || req.query.year_month || null;
+    const result = await AttendanceModel.resetAllAttendance(tenantId, yearMonth);
+    res.status(200).json({
+      message: "Dhammaan fasallada xaadiriskooda waa la reset gareeyey!",
+      deletedCount: result.deletedCount,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};

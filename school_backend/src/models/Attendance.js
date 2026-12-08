@@ -206,6 +206,34 @@ class AttendanceModel {
     const { rows } = await pool.query(query, values);
     return rows;
   }
+
+  // 6. All Reset dhammaan fasallada (marka bishu dhammaato ama reset guud)
+  static async resetAllAttendance(tenantId, yearMonth = null) {
+    await ensureAttendanceSchemaOnce();
+    const hasYearMonth = yearMonth && /^\d{4}-\d{2}$/.test(String(yearMonth).trim());
+    let query, values;
+
+    if (tenantId && hasYearMonth) {
+      query = `
+        DELETE FROM attendance
+        WHERE LEFT(attendance_date::text, 7) = $1
+          AND (tenant_id = $2 OR tenant_id IS NULL);
+      `;
+      values = [String(yearMonth).trim(), tenantId];
+    } else if (tenantId) {
+      query = `DELETE FROM attendance WHERE tenant_id = $1 OR tenant_id IS NULL;`;
+      values = [tenantId];
+    } else if (hasYearMonth) {
+      query = `DELETE FROM attendance WHERE LEFT(attendance_date::text, 7) = $1;`;
+      values = [String(yearMonth).trim()];
+    } else {
+      query = `DELETE FROM attendance;`;
+      values = [];
+    }
+
+    const result = await pool.query(query, values);
+    return { deletedCount: result.rowCount || 0 };
+  }
 }
 
 module.exports = AttendanceModel;

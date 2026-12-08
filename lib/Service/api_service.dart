@@ -518,6 +518,37 @@ class ApiService {
     }
   }
 
+  static Future<bool> resetAllAttendance({String? yearMonth}) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse("$attendanceUrl/reset"),
+            headers: _headers,
+            body: jsonEncode({
+              if (yearMonth != null && yearMonth.isNotEmpty) "year_month": yearMonth,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return true;
+      }
+      final delResponse = await http
+          .delete(
+            Uri.parse(
+              yearMonth != null && yearMonth.isNotEmpty
+                  ? "$attendanceUrl/reset?year_month=${Uri.encodeComponent(yearMonth)}"
+                  : "$attendanceUrl/reset",
+            ),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 15));
+      return delResponse.statusCode == 200 || delResponse.statusCode == 201;
+    } catch (e) {
+      log("Error resetting attendance: $e");
+      return false;
+    }
+  }
+
   static Future<bool> registerTeacher(Map<String, String> teacher) async {
     _localTeachers.removeWhere((t) => t['name'] == teacher['name'] && t['phone'] == teacher['phone']);
     _localTeachers.insert(0, teacher);

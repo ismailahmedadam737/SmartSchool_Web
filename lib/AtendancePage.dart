@@ -1072,6 +1072,24 @@ class _AttendancePageState extends State<AttendancePage> {
       ),
     );
 
+    final resetBtn = !isUserRole
+        ? OutlinedButton.icon(
+            onPressed: _isBulkSaving ? null : _confirmAndResetAllAttendance,
+            style: OutlinedButton.styleFrom(
+              backgroundColor: const Color(0xFFFEF2F2),
+              foregroundColor: const Color(0xFFDC2626),
+              side: const BorderSide(color: Color(0xFFFCA5A5)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            icon: const Icon(Icons.restart_alt_rounded, size: 17),
+            label: const Text(
+              'All Reset',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+            ),
+          )
+        : null;
+
     if (isMobile) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1084,6 +1102,7 @@ class _AttendancePageState extends State<AttendancePage> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               onlineBadge,
+              if (resetBtn != null) resetBtn,
               printBtn,
               if (_isRefreshing || _isBulkSaving)
                 const SizedBox(
@@ -1131,10 +1150,144 @@ class _AttendancePageState extends State<AttendancePage> {
             ),
           ),
         ],
+        if (resetBtn != null) ...[
+          const SizedBox(width: 8),
+          resetBtn,
+        ],
         const SizedBox(width: 10),
         printBtn,
       ],
     );
+  }
+
+  Future<void> _confirmAndResetAllAttendance() async {
+    if (isUserRole) return;
+    final ym = DateFormat('yyyy-MM').format(_selectedMonth);
+    final monthLabel = DateFormat('MMMM yyyy').format(_selectedMonth);
+
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 26),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'All Reset — Dhammaan Fasallada',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Marka ay bishu dhammaato waxaad halkan ka tirtiri kartaa xogta xaadiriska dhammaan fasallada ($monthLabel ama dhammaan bilaha oo dhan).',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF475569), height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFCA5A5)),
+              ),
+              child: const Text(
+                'Fiiro gaar ah: Xogta la reset gareeyo dib looma soo celin karo.',
+                style: TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Ka noqo'),
+          ),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFD97706),
+              side: const BorderSide(color: Color(0xFFFCD34D)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            ),
+            onPressed: () => Navigator.pop(ctx, 'month'),
+            child: Text('Reset Bisha ($ym)'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            ),
+            onPressed: () => Navigator.pop(ctx, 'all'),
+            icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+            label: const Text('All Reset (Dhammaan)'),
+          ),
+        ],
+      ),
+    );
+
+    if (choice != 'month' && choice != 'all') return;
+
+    setState(() => _isBulkSaving = true);
+    final ok = await ApiService.resetAllAttendance(
+      yearMonth: choice == 'month' ? ym : null,
+    );
+
+    if (mounted) {
+      if (ok) {
+        setState(() {
+          if (choice == 'month') {
+            _attendanceMap.removeWhere((k, _) {
+              final parts = k.split('||');
+              return parts.length == 3 && parts[2].startsWith('$ym-');
+            });
+            _draftAttendance.removeWhere((k, _) {
+              final parts = k.split('||');
+              return parts.length == 3 && parts[2].startsWith('$ym-');
+            });
+            _monthlyFallbackStats.clear();
+          } else {
+            _attendanceMap.clear();
+            _draftAttendance.clear();
+            _monthlyFallbackStats.clear();
+          }
+          _isBulkSaving = false;
+        });
+        await _loadAttendanceWindow(showSpinner: true);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  choice == 'month'
+                      ? '✓ Xaadiriska bisha $monthLabel ee dhammaan fasallada waa la reset gareeyey!'
+                      : '✓ All Reset: Dhammaan fasallada xaadiriskooda waa la tirtiray!',
+                ),
+                backgroundColor: const Color(0xFF16A34A),
+                duration: const Duration(seconds: 3),
+              ),
+            );
+        }
+      } else {
+        setState(() => _isBulkSaving = false);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Reset-ka wuu fashilmay, fadlan sug inta server-ku cusboonaysiinayo ama isku day mar kale'),
+              backgroundColor: Colors.red,
+            ),
+          );
+      }
+    }
   }
 
   Widget _buildFilterCard(double width) {
