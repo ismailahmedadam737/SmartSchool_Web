@@ -518,7 +518,7 @@ class ApiService {
     }
   }
 
-  static Future<bool> resetAllAttendance({String? yearMonth}) async {
+  static Future<Map<String, dynamic>> resetAllAttendance({String? yearMonth}) async {
     try {
       final response = await http
           .post(
@@ -530,7 +530,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return true;
+        return {'ok': true, 'statusCode': response.statusCode};
       }
       final delResponse = await http
           .delete(
@@ -542,10 +542,17 @@ class ApiService {
             headers: _headers,
           )
           .timeout(const Duration(seconds: 15));
-      return delResponse.statusCode == 200 || delResponse.statusCode == 201;
+      if (delResponse.statusCode == 200 || delResponse.statusCode == 201) {
+        return {'ok': true, 'statusCode': delResponse.statusCode};
+      }
+      return {
+        'ok': false,
+        'statusCode': delResponse.statusCode,
+        'error': delResponse.body,
+      };
     } catch (e) {
       log("Error resetting attendance: $e");
-      return false;
+      return {'ok': false, 'statusCode': 0, 'error': e.toString()};
     }
   }
 

@@ -1236,9 +1236,11 @@ class _AttendancePageState extends State<AttendancePage> {
     if (choice != 'month' && choice != 'all') return;
 
     setState(() => _isBulkSaving = true);
-    final ok = await ApiService.resetAllAttendance(
+    final res = await ApiService.resetAllAttendance(
       yearMonth: choice == 'month' ? ym : null,
     );
+    final ok = res['ok'] == true;
+    final statusCode = (res['statusCode'] as int?) ?? 0;
 
     if (mounted) {
       if (ok) {
@@ -1278,12 +1280,16 @@ class _AttendancePageState extends State<AttendancePage> {
         }
       } else {
         setState(() => _isBulkSaving = false);
+        final msg = statusCode == 404
+            ? 'Server-ka (Render) weli ma uusan cusboonaysiin (/api/attendance/reset -> 404). Fadlan Render Dashboard ka samee Manual Deploy -> Deploy latest commit.'
+            : 'Reset-ka wuu fashilmay (HTTP $statusCode), fadlan isku day mar kale';
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            const SnackBar(
-              content: Text('Reset-ka wuu fashilmay, fadlan sug inta server-ku cusboonaysiinayo ama isku day mar kale'),
+            SnackBar(
+              content: Text(msg),
               backgroundColor: Colors.red,
+              duration: const Duration(seconds: 5),
             ),
           );
       }
