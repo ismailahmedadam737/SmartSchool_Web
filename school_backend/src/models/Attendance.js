@@ -9,56 +9,82 @@ async function ensureAttendanceSchemaOnce() {
 }
 
 class AttendanceModel {
-  // 1. Kaydinta ama Cusboonaysiinta (Save or Update) (tenant-scoped)
+  // 1. Kaydinta Attendance-ka (Mar labaad lama xaadirin karo - Waa la xaadiriyey)
   static async saveAttendance(data, tenantId) {
     await ensureAttendanceSchemaOnce();
     const { student_name, class_name, status, remarks, month, date } = data;
-    
+    const datePrefix = String(date || '').slice(0, 10);
+
+    // Hubi in ardaygan maalintan hore loo xaadiriyey
+    const checkQuery = tenantId
+      ? `SELECT status FROM attendance
+         WHERE LOWER(TRIM(student_name)) = LOWER(TRIM($1))
+           AND LOWER(TRIM(class_name)) = LOWER(TRIM($2))
+           AND LEFT(attendance_date::text, 10) = $3
+           AND (tenant_id = $4 OR tenant_id IS NULL)
+         LIMIT 1;`
+      : `SELECT status FROM attendance
+         WHERE LOWER(TRIM(student_name)) = LOWER(TRIM($1))
+           AND LOWER(TRIM(class_name)) = LOWER(TRIM($2))
+           AND LEFT(attendance_date::text, 10) = $3
+         LIMIT 1;`;
+    const checkValues = tenantId
+      ? [student_name, class_name, datePrefix, tenantId]
+      : [student_name, class_name, datePrefix];
+    const existing = await pool.query(checkQuery, checkValues);
+    if (existing.rows.length > 0) {
+      return {
+        alreadyMarked: true,
+        status: existing.rows[0].status,
+        message: 'Waa la xaadiriyey',
+      };
+    }
+
     let query, values;
     if (tenantId) {
       query = `
         INSERT INTO attendance (student_name, class_name, status, remarks, month_name, attendance_date, tenant_id)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (student_name, class_name, attendance_date) 
-        DO UPDATE SET 
-          status = EXCLUDED.status, 
-          remarks = EXCLUDED.remarks,
-          tenant_id = EXCLUDED.tenant_id;
+        ON CONFLICT (student_name, class_name, attendance_date)
+        DO NOTHING;
       `;
-      values = [student_name, class_name, status, remarks, month, date, tenantId];
+      values = [student_name, class_name, status, remarks, month, datePrefix, tenantId];
     } else {
       query = `
         INSERT INTO attendance (student_name, class_name, status, remarks, month_name, attendance_date)
         VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (student_name, class_name, attendance_date) 
-        DO UPDATE SET 
-          status = EXCLUDED.status, 
-          remarks = EXCLUDED.remarks;
+        ON CONFLICT (student_name, class_name, attendance_date)
+        DO NOTHING;
       `;
-      values = [student_name, class_name, status, remarks, month, date];
+      values = [student_name, class_name, status, remarks, month, datePrefix];
     }
-    
+
     await pool.query(query, values);
+    return { alreadyMarked: false, saved: true };
   }
 
   // 2. Soo saarista xogta maalin gaar ah (History/Check) (tenant-scoped)
   static async getAttendanceByDate(className, date, tenantId) {
     await ensureAttendanceSchemaOnce();
+    const datePrefix = String(date || '').slice(0, 10);
     let query, values;
     if (tenantId) {
       query = `
-        SELECT student_name, status, remarks 
+        SELECT student_name, class_name, status, remarks 
         FROM attendance 
-        WHERE class_name = $1 AND attendance_date = $2 AND tenant_id = $3;
+        WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1))
+          AND LEFT(attendance_date::text, 10) = $2
+          AND (tenant_id = $3 OR tenant_id IS NULL);
       `;
-      values = [className, date, tenantId];
+      values = [className, datePrefix, tenantId];
     } else {
       query = `
-        SELECT student_name, status, remarks 
+        SELECT student_name, class_name, status, remarks 
         FROM attendance 
-        WHERE class_name = $1 AND attendance_date = $2;
+        WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1))
+          AND LEFT(attendance_date::text, 10) = $2;
       `;
-      values = [className, date];
+      values = [className, datePrefix];
     }
     const { rows } = await pool.query(query, values);
     return rows;

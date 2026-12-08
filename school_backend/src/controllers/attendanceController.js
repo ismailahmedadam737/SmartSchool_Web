@@ -29,8 +29,18 @@ exports.submitAttendance = async (req, res) => {
       }, tenantId);
     });
 
-    await Promise.all(promises);
-    res.status(201).json({ message: "Attendance processed successfully!" });
+    const results = await Promise.all(promises);
+    const alreadyMarkedCount = results.filter(r => r && r.alreadyMarked).length;
+    const savedCount = results.filter(r => r && r.saved).length;
+
+    res.status(201).json({
+      message: alreadyMarkedCount > 0 && savedCount === 0
+        ? "Waa la xaadiriyey!"
+        : "Attendance processed successfully!",
+      savedCount,
+      alreadyMarkedCount,
+      alreadyMarked: alreadyMarkedCount > 0 && savedCount === 0,
+    });
   } catch (error) {
     console.error("Submission Error:", error);
     res.status(500).json({ error: error.message });

@@ -377,7 +377,10 @@ class ApiService {
 
   static Future<List<Map<String, dynamic>>> getDailyReport(String className, String date) async {
     try {
-      final response = await http.get(Uri.parse("$attendanceUrl/report/daily?class_name=$className&date=$date"), headers: _headers);
+      final uri = Uri.parse(
+        "$attendanceUrl/report/daily?class_name=${Uri.encodeComponent(className)}&date=${Uri.encodeComponent(date)}",
+      );
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) return List<Map<String, dynamic>>.from(jsonDecode(response.body));
       return [];
     } catch (e) {
@@ -406,7 +409,7 @@ class ApiService {
     return map;
   }
 
-  static Future<List<Map<String, dynamic>>> getAttendanceRange(
+  static Future<List<Map<String, dynamic>>?> getAttendanceRange(
     String startDate,
     String endDate, {
     String? className,
@@ -428,32 +431,90 @@ class ApiService {
     } catch (e) {
       log("Error fetching attendance range: $e");
     }
+    return null;
+  }
+
+  static Future<List<Map<String, dynamic>>> getMonthlyAttendanceSummary(
+    String className,
+    String monthName,
+  ) async {
+    try {
+      final uri = Uri.parse(
+        "$attendanceUrl/report/monthly?class_name=${Uri.encodeComponent(className)}&month=${Uri.encodeComponent(monthName)}",
+      );
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(response.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      log("Error fetching monthly attendance summary: $e");
+    }
     return [];
   }
 
-  static Future<bool> submitAttendanceBatch(
+  static Future<Map<String, dynamic>> submitAttendanceBatch(
     List<Map<String, dynamic>> entries, {
     String className = '',
     String month = '',
     String date = '',
   }) async {
     try {
-      final response = await http
-          .post(
-            Uri.parse("$attendanceUrl/submit"),
-            headers: _headers,
-            body: jsonEncode({
-              "students": entries,
-              "class_name": className,
-              "month": month,
-              "date": date,
-            }),
-          )
-          .timeout(const Duration(seconds: 12));
-      return response.statusCode == 201 || response.statusCode == 200;
+      // Group entries by (class_name, date, month) so both old and new backends save exact class_name
+      final Map<String, List<Map<String, dynamic>>> groups = {};
+      for (final item in entries) {
+        final c = (item['class_name'] ?? className).toString();
+        final d = (item['date'] ?? date).toString();
+        final m = (item['month'] ?? month).toString();
+        final key = '$c||$d||$m';
+        groups.putIfAbsent(key, () => []).add(item);
+      }
+
+      int totalSaved = 0;
+      int totalAlready = 0;
+      bool allOk = true;
+
+      for (final entry in groups.entries) {
+        final parts = entry.key.split('||');
+        final c = parts[0];
+        final d = parts[1];
+        final m = parts[2];
+        final response = await http
+            .post(
+              Uri.parse("$attendanceUrl/submit"),
+              headers: _headers,
+              body: jsonEncode({
+                "students": entry.value,
+                "class_name": c,
+                "month": m,
+                "date": d,
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
+
+        if (response.statusCode == 201 || response.statusCode == 200) {
+          try {
+            final body = jsonDecode(response.body);
+            if (body is Map) {
+              totalSaved += int.tryParse((body['savedCount'] ?? entry.value.length).toString()) ?? entry.value.length;
+              totalAlready += int.tryParse((body['alreadyMarkedCount'] ?? '0').toString()) ?? 0;
+            }
+          } catch (_) {
+            totalSaved += entry.value.length;
+          }
+        } else {
+          allOk = false;
+        }
+      }
+
+      return {
+        'ok': allOk,
+        'savedCount': totalSaved,
+        'alreadyMarkedCount': totalAlready,
+      };
     } catch (e) {
       log("Error submitting attendance batch: $e");
-      return false;
+      return {'ok': false, 'savedCount': 0, 'alreadyMarkedCount': 0};
     }
   }
 

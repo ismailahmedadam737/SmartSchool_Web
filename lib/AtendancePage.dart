@@ -32,6 +32,9 @@ class _AttendancePageState extends State<AttendancePage> {
   List<StudentModel> _allStudents = [];
   // key: "${studentLower}||${classLower}||yyyy-MM-dd" -> {'status': 'Present'|'Absent', 'remarks': '...'}
   final Map<String, Map<String, String>> _attendanceMap = {};
+  // Fallback monthly summary when /report/range is not yet deployed: "${studentLower}||${classLower}" -> {'present': x, 'absent': y}
+  final Map<String, Map<String, int>> _monthlyFallbackStats = {};
+  bool _usingRangeEndpoint = false;
   final Set<String> _savingKeys = {};
 
   bool _isLoading = true;
@@ -117,23 +120,95 @@ class _AttendancePageState extends State<AttendancePage> {
         className: _selectedClass,
       );
 
-      if (mounted) {
-        setState(() {
-          _attendanceMap.clear();
-          for (final r in rows) {
+      if (rows != null) {
+        if (mounted) {
+          setState(() {
+            _usingRangeEndpoint = true;
+            _monthlyFallbackStats.clear();
+            _attendanceMap.clear();
+            for (final r in rows) {
+              final sName = (r['student_name'] ?? '').toString();
+              final cName = (r['class_name'] ?? '').toString();
+              final dtRaw = (r['attendance_date'] ?? '').toString();
+              final dt = dtRaw.length >= 10 ? dtRaw.substring(0, 10) : dtRaw;
+              final status = (r['status'] ?? '').toString();
+              final remarks = (r['remarks'] ?? '').toString();
+              if (sName.isNotEmpty && dt.isNotEmpty) {
+                _attendanceMap[_cellKey(sName, cName, dt)] = {
+                  'status': status,
+                  'remarks': remarks,
+                };
+              }
+            }
+            _isLoading = false;
+            _isRefreshing = false;
+          });
+        }
+        return;
+      }
+
+      // Fallback against live endpoints (/report/daily & /report/monthly) so previous weeks + whole month always load
+      final targetClasses = _selectedClass != null
+          ? <String>[_selectedClass!]
+          : List<String>.from(_activeClasses);
+      final weekAndSelectedDates = <String>{
+        ..._weekDays.map(_ymd),
+        _ymd(_selectedDate),
+      }.toList();
+      final monthName = DateFormat('MMMM').format(_selectedMonth);
+
+      final Map<String, Map<String, String>> nextMap = {};
+      final Map<String, Map<String, int>> nextMonthly = {};
+
+      final dailyPairs = <(String cls, String dt)>[
+        for (final cls in targetClasses)
+          for (final dt in weekAndSelectedDates) (cls, dt),
+      ];
+
+      for (int i = 0; i < dailyPairs.length; i += 12) {
+        final chunk = dailyPairs.sublist(i, (i + 12).clamp(0, dailyPairs.length));
+        await Future.wait(chunk.map((pair) async {
+          final dayRows = await ApiService.getDailyReport(pair.$1, pair.$2);
+          for (final r in dayRows) {
             final sName = (r['student_name'] ?? '').toString();
-            final cName = (r['class_name'] ?? '').toString();
-            final dtRaw = (r['attendance_date'] ?? '').toString();
-            final dt = dtRaw.length >= 10 ? dtRaw.substring(0, 10) : dtRaw;
+            final cName = (r['class_name'] ?? pair.$1).toString();
             final status = (r['status'] ?? '').toString();
             final remarks = (r['remarks'] ?? '').toString();
-            if (sName.isNotEmpty && dt.isNotEmpty) {
-              _attendanceMap[_cellKey(sName, cName, dt)] = {
+            if (sName.isNotEmpty && status.isNotEmpty) {
+              nextMap[_cellKey(sName, cName, pair.$2)] = {
                 'status': status,
                 'remarks': remarks,
               };
             }
           }
+        }));
+      }
+
+      for (int i = 0; i < targetClasses.length; i += 8) {
+        final chunk = targetClasses.sublist(i, (i + 8).clamp(0, targetClasses.length));
+        await Future.wait(chunk.map((cls) async {
+          final summaryRows = await ApiService.getMonthlyAttendanceSummary(cls, monthName);
+          for (final r in summaryRows) {
+            final sName = (r['student_name'] ?? '').toString();
+            final p = int.tryParse((r['present_days'] ?? '0').toString()) ?? 0;
+            final a = int.tryParse((r['absent_days'] ?? '0').toString()) ?? 0;
+            if (sName.isNotEmpty) {
+              final sk = '${sName.trim().toLowerCase()}||${cls.trim().toLowerCase()}';
+              nextMonthly[sk] = {'present': p, 'absent': a};
+            }
+          }
+        }));
+      }
+
+      if (mounted) {
+        setState(() {
+          _usingRangeEndpoint = false;
+          _attendanceMap
+            ..clear()
+            ..addAll(nextMap);
+          _monthlyFallbackStats
+            ..clear()
+            ..addAll(nextMonthly);
           _isLoading = false;
           _isRefreshing = false;
         });
@@ -178,8 +253,12 @@ class _AttendancePageState extends State<AttendancePage> {
   }
 
   Map<String, int> _studentMonthlyStats(StudentModel s) {
+    final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
+    if (!_usingRangeEndpoint && _monthlyFallbackStats.containsKey(sk)) {
+      return _monthlyFallbackStats[sk]!;
+    }
     final ym = DateFormat('yyyy-MM').format(_selectedMonth);
-    final prefix = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}||$ym-';
+    final prefix = '$sk||$ym-';
     int present = 0;
     int absent = 0;
     _attendanceMap.forEach((k, v) {
@@ -192,6 +271,20 @@ class _AttendancePageState extends State<AttendancePage> {
   }
 
   Map<String, int> _overallMonthlyStats() {
+    if (!_usingRangeEndpoint && _monthlyFallbackStats.isNotEmpty) {
+      int present = 0;
+      int absent = 0;
+      for (final s in _classScopedStudents) {
+        final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
+        final st = _monthlyFallbackStats[sk];
+        if (st != null) {
+          present += st['present'] ?? 0;
+          absent += st['absent'] ?? 0;
+        }
+      }
+      return {'present': present, 'absent': absent};
+    }
+
     final ym = DateFormat('yyyy-MM').format(_selectedMonth);
     final scopedKeys = _classScopedStudents
         .map((s) => '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}||')
@@ -244,102 +337,139 @@ class _AttendancePageState extends State<AttendancePage> {
     return 'Arday';
   }
 
-  Future<void> _toggleCell(StudentModel s, DateTime day) async {
+  void _showAlreadyMarkedNotice(StudentModel s, DateTime day) {
+    final label = '${_somaliWeekdayLabel(day)} ${DateFormat('dd/MM/yyyy').format(day)}';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('✓ Waa la xaadiriyey — ${s.name} ($label) mar labaad lama xaadirin karo'),
+          backgroundColor: const Color(0xFF0284C7),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _onGridCellTap(StudentModel s, DateTime day) async {
     if (isUserRole) return;
     final ymd = _ymd(day);
     final key = _cellKey(s.name, s.className, ymd);
-    final current = _attendanceMap[key]?['status'];
-    // Cycle: Blank -> Present -> Absent -> Blank
-    String? nextStatus;
-    if (current == null) {
-      nextStatus = 'Present';
-    } else if (current == 'Present') {
-      nextStatus = 'Absent';
-    } else {
-      nextStatus = null;
+    if (_attendanceMap[key] != null) {
+      _showAlreadyMarkedNotice(s, day);
+      return;
     }
 
-    final prevEntry = _attendanceMap[key];
-    setState(() {
-      _savingKeys.add(key);
-      if (nextStatus == null) {
-        _attendanceMap.remove(key);
-      } else {
-        _attendanceMap[key] = {
-          'status': nextStatus,
-          'remarks': prevEntry?['remarks'] ?? '',
-        };
-      }
-    });
-
-    final ok = await ApiService.submitAttendanceBatch(
-      [
-        {
-          'name': s.name,
-          'class_name': s.className,
-          'date': ymd,
-          'month': DateFormat('MMMM').format(day),
-          'isPresent': nextStatus == null ? null : (nextStatus == 'Present'),
-          'clear': nextStatus == null,
-          'remarks': nextStatus == 'Absent' ? (prevEntry?['remarks'] ?? '') : '',
-        }
-      ],
-      className: s.className,
-      month: DateFormat('MMMM').format(day),
-      date: ymd,
+    final reasonCtrl = TextEditingController();
+    final choice = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              s.name,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${_somaliWeekdayPill(day)} • Fasalka ${s.className}',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+          ],
+        ),
+        content: TextField(
+          controller: reasonCtrl,
+          decoration: InputDecoration(
+            labelText: 'Sababta maqnaanshaha (ikhtiyaari)',
+            hintText: 'Qor sababta haddii uu maqan yahay...',
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            isDense: true,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Ka noqo'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            ),
+            onPressed: () => Navigator.pop(ctx, {'status': 'Absent', 'remarks': reasonCtrl.text.trim()}),
+            icon: const Icon(Icons.close_rounded, size: 17),
+            label: const Text('Maqnaa'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            ),
+            onPressed: () => Navigator.pop(ctx, {'status': 'Present', 'remarks': ''}),
+            icon: const Icon(Icons.check_rounded, size: 17),
+            label: const Text('Joogay'),
+          ),
+        ],
+      ),
     );
 
-    if (mounted) {
-      setState(() {
-        _savingKeys.remove(key);
-        if (!ok) {
-          if (prevEntry == null) {
-            _attendanceMap.remove(key);
-          } else {
-            _attendanceMap[key] = prevEntry;
-          }
-        }
-      });
-      if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Kaydinta way fashilantay, fadlan isku day mar kale'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+    if (choice != null) {
+      await _setStudentStatusForDay(
+        s,
+        day,
+        status: choice['status']!,
+        remarks: choice['remarks'] ?? '',
+      );
     }
   }
 
   Future<void> _setStudentStatusForDay(
     StudentModel s,
     DateTime day, {
-    required String? status, // 'Present', 'Absent', or null
+    required String? status, // 'Present' or 'Absent'
     String remarks = '',
   }) async {
-    if (isUserRole) return;
+    if (isUserRole || status == null) return;
     final ymd = _ymd(day);
     final key = _cellKey(s.name, s.className, ymd);
-    final prev = _attendanceMap[key];
+
+    // Mar labaad lama xaadirin karo
+    if (_attendanceMap[key] != null) {
+      _showAlreadyMarkedNotice(s, day);
+      return;
+    }
 
     setState(() {
       _savingKeys.add(key);
-      if (status == null) {
-        _attendanceMap.remove(key);
-      } else {
-        _attendanceMap[key] = {'status': status, 'remarks': remarks};
+      _attendanceMap[key] = {'status': status, 'remarks': remarks};
+      if (!_usingRangeEndpoint &&
+          day.year == _selectedMonth.year &&
+          day.month == _selectedMonth.month) {
+        final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
+        final cur = Map<String, int>.from(_monthlyFallbackStats[sk] ?? {'present': 0, 'absent': 0});
+        if (status == 'Present') {
+          cur['present'] = (cur['present'] ?? 0) + 1;
+        } else {
+          cur['absent'] = (cur['absent'] ?? 0) + 1;
+        }
+        _monthlyFallbackStats[sk] = cur;
       }
     });
 
-    final ok = await ApiService.submitAttendanceBatch(
+    final res = await ApiService.submitAttendanceBatch(
       [
         {
           'name': s.name,
           'class_name': s.className,
           'date': ymd,
           'month': DateFormat('MMMM').format(day),
-          'isPresent': status == null ? null : (status == 'Present'),
-          'clear': status == null,
+          'isPresent': status == 'Present',
           'remarks': status == 'Absent' ? remarks : '',
         }
       ],
@@ -348,17 +478,38 @@ class _AttendancePageState extends State<AttendancePage> {
       date: ymd,
     );
 
+    final ok = res['ok'] == true;
+    final savedCount = (res['savedCount'] as int?) ?? 0;
+    final alreadyCount = (res['alreadyMarkedCount'] as int?) ?? 0;
+
     if (mounted) {
       setState(() {
         _savingKeys.remove(key);
         if (!ok) {
-          if (prev == null) {
-            _attendanceMap.remove(key);
-          } else {
-            _attendanceMap[key] = prev;
-          }
+          _attendanceMap.remove(key);
         }
       });
+
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Kaydinta way fashilantay, fadlan isku day mar kale'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      } else if (alreadyCount > 0 && savedCount == 0) {
+        _showAlreadyMarkedNotice(s, day);
+      } else {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('✓ ${s.name}: Waa la xaadiriyey (${status == 'Present' ? 'Joogay' : 'Maqnaa'})'),
+              backgroundColor: const Color(0xFF16A34A),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
     }
   }
 
@@ -370,17 +521,47 @@ class _AttendancePageState extends State<AttendancePage> {
     final ymd = _ymd(day);
     final monthName = DateFormat('MMMM').format(day);
 
-    // Check if all filtered students already match target status -> if present==true and all present, toggle to null or keep?
-    // Clicking "✓ Dhammaan" sets all visible students Present cleanly.
+    // Kaliya xaadiri ardayda aan weli la calaamadin (mar labaad ha xaadirin kuwa hore loo xaadiriyey)
+    final unmarked = students
+        .where((s) => _attendanceMap[_cellKey(s.name, s.className, ymd)] == null)
+        .toList();
+
+    if (unmarked.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '✓ Maalintan (${_somaliWeekdayLabel(day)} ${DateFormat('dd/MM').format(day)}) dhammaan ardayda waa la xaadiriyey!',
+            ),
+            backgroundColor: const Color(0xFF0284C7),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
+
     final entries = <Map<String, dynamic>>[];
     setState(() {
       _isBulkSaving = true;
-      for (final s in students) {
+      for (final s in unmarked) {
         final key = _cellKey(s.name, s.className, ymd);
         _attendanceMap[key] = {
           'status': present ? 'Present' : 'Absent',
           'remarks': '',
         };
+        if (!_usingRangeEndpoint &&
+            day.year == _selectedMonth.year &&
+            day.month == _selectedMonth.month) {
+          final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
+          final cur = Map<String, int>.from(_monthlyFallbackStats[sk] ?? {'present': 0, 'absent': 0});
+          if (present) {
+            cur['present'] = (cur['present'] ?? 0) + 1;
+          } else {
+            cur['absent'] = (cur['absent'] ?? 0) + 1;
+          }
+          _monthlyFallbackStats[sk] = cur;
+        }
         entries.add({
           'name': s.name,
           'class_name': s.className,
@@ -392,26 +573,36 @@ class _AttendancePageState extends State<AttendancePage> {
       }
     });
 
-    final ok = await ApiService.submitAttendanceBatch(
+    final res = await ApiService.submitAttendanceBatch(
       entries,
       className: _selectedClass ?? '',
       month: monthName,
       date: ymd,
     );
+    final ok = res['ok'] == true;
 
     if (mounted) {
-      setState(() => _isBulkSaving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? '${_somaliWeekdayLabel(day)} ($ymd): ${students.length} arday waa la kaydiyey'
-                : 'Kaydinta wadarta way fashilantay',
+      setState(() {
+        _isBulkSaving = false;
+        if (!ok) {
+          for (final s in unmarked) {
+            _attendanceMap.remove(_cellKey(s.name, s.className, ymd));
+          }
+        }
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? '✓ ${_somaliWeekdayLabel(day)} ($ymd): ${unmarked.length} arday waa la xaadiriyey!'
+                  : 'Kaydinta wadarta way fashilantay',
+            ),
+            backgroundColor: ok ? const Color(0xFF16A34A) : Colors.red,
+            duration: const Duration(seconds: 2),
           ),
-          backgroundColor: ok ? const Color(0xFF16A34A) : Colors.red,
-          duration: const Duration(seconds: 2),
-        ),
-      );
+        );
     }
   }
 
@@ -746,23 +937,49 @@ class _AttendancePageState extends State<AttendancePage> {
       ),
     );
 
+    final onlineBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFDCFCE7),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF86EFAC)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.circle, size: 8, color: Color(0xFF16A34A)),
+          SizedBox(width: 6),
+          Text(
+            'Online • Kaydinta Diyaar',
+            style: TextStyle(
+              color: Color(0xFF15803D),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+
     if (isMobile) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           subtitle,
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              onlineBadge,
               printBtn,
-              if (_isRefreshing || _isBulkSaving) ...[
-                const SizedBox(width: 12),
+              if (_isRefreshing || _isBulkSaving)
                 const SizedBox(
                   width: 16,
                   height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-              ]
             ],
           ),
         ],
@@ -774,16 +991,18 @@ class _AttendancePageState extends State<AttendancePage> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(child: subtitle),
-        const SizedBox(width: 16),
+        const SizedBox(width: 12),
         if (_isRefreshing || _isBulkSaving)
           const Padding(
-            padding: EdgeInsets.only(right: 12),
+            padding: EdgeInsets.only(right: 10),
             child: SizedBox(
               width: 16,
               height: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           ),
+        onlineBadge,
+        const SizedBox(width: 10),
         printBtn,
       ],
     );
@@ -1493,24 +1712,35 @@ class _AttendancePageState extends State<AttendancePage> {
                                     ),
                                     if (!isUserRole) ...[
                                       const SizedBox(height: 4),
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(6),
-                                        onTap: _isBulkSaving
-                                            ? null
-                                            : () => _markAllForDay(d, present: true),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                          child: Text(
-                                            '✓ Dhammaan',
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: isSelectedDay
-                                                  ? const Color(0xFF1D4ED8)
-                                                  : const Color(0xFF2563EB),
+                                      Builder(
+                                        builder: (_) {
+                                          final dYmd = _ymd(d);
+                                          final allDayMarked = students.isNotEmpty &&
+                                              students.every((s) =>
+                                                  _attendanceMap[_cellKey(s.name, s.className, dYmd)] != null);
+                                          return InkWell(
+                                            borderRadius: BorderRadius.circular(6),
+                                            onTap: _isBulkSaving
+                                                ? null
+                                                : () => _markAllForDay(d, present: true),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                              child: Text(
+                                                allDayMarked ? '✓ Waa la xaadiriyey' : '✓ Dhammaan',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: allDayMarked ? 9.5 : 10.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: allDayMarked
+                                                      ? const Color(0xFF16A34A)
+                                                      : (isSelectedDay
+                                                          ? const Color(0xFF1D4ED8)
+                                                          : const Color(0xFF2563EB)),
+                                                ),
+                                              ),
                                             ),
-                                          ),
-                                        ),
+                                          );
+                                        },
                                       ),
                                     ],
                                   ],
@@ -1612,6 +1842,24 @@ class _AttendancePageState extends State<AttendancePage> {
                                         fontSize: 10.8,
                                       ),
                                     ),
+                                    if (_attendanceMap[_cellKey(s.name, s.className, selectedYmd)] != null) ...[
+                                      const SizedBox(height: 3),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFDCFCE7),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: const Text(
+                                          '✓ Waa la xaadiriyey',
+                                          style: TextStyle(
+                                            color: Color(0xFF15803D),
+                                            fontSize: 9.8,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -1630,10 +1878,13 @@ class _AttendancePageState extends State<AttendancePage> {
                                         : Colors.transparent,
                                     alignment: Alignment.center,
                                     padding: const EdgeInsets.symmetric(vertical: 10),
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: isUserRole ? null : () => _toggleCell(s, d),
-                                      child: _buildStatusBox(status, isSaving: isSaving),
+                                    child: Tooltip(
+                                      message: status != null ? 'Waa la xaadiriyey' : 'Guji si aad u xaadiriso',
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: isUserRole ? null : () => _onGridCellTap(s, d),
+                                        child: _buildStatusBox(status, isSaving: isSaving),
+                                      ),
                                     ),
                                   ),
                                 );
@@ -1879,25 +2130,71 @@ class _AttendancePageState extends State<AttendancePage> {
                         ),
                       ),
                       if (!isUserRole) ...[
-                        _dayChoiceChip(
-                          label: 'Joogay',
-                          selected: status == 'Present',
-                          activeColor: const Color(0xFF16A34A),
-                          activeBg: const Color(0xFFDCFCE7),
-                          onTap: () => _setStudentStatusForDay(
-                            s,
-                            _selectedDate,
-                            status: 'Present',
+                        if (status != null)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _showAlreadyMarkedNotice(s, _selectedDate),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: status == 'Present'
+                                    ? const Color(0xFFDCFCE7)
+                                    : const Color(0xFFFEE2E2),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: status == 'Present'
+                                      ? const Color(0xFF86EFAC)
+                                      : const Color(0xFFFCA5A5),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    status == 'Present' ? Icons.check_circle : Icons.cancel,
+                                    size: 14,
+                                    color: status == 'Present'
+                                        ? const Color(0xFF16A34A)
+                                        : const Color(0xFFDC2626),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    status == 'Present'
+                                        ? 'Joogay • Waa la xaadiriyey'
+                                        : 'Maqnaa • Waa la xaadiriyey',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: status == 'Present'
+                                          ? const Color(0xFF15803D)
+                                          : const Color(0xFFDC2626),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else ...[
+                          _dayChoiceChip(
+                            label: 'Joogay',
+                            selected: false,
+                            activeColor: const Color(0xFF16A34A),
+                            activeBg: const Color(0xFFDCFCE7),
+                            onTap: () => _setStudentStatusForDay(
+                              s,
+                              _selectedDate,
+                              status: 'Present',
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        _dayChoiceChip(
-                          label: 'Maqnaa',
-                          selected: status == 'Absent',
-                          activeColor: const Color(0xFFDC2626),
-                          activeBg: const Color(0xFFFEE2E2),
-                          onTap: () => _promptReasonAndMarkAbsent(s, _selectedDate, remarks),
-                        ),
+                          const SizedBox(width: 6),
+                          _dayChoiceChip(
+                            label: 'Maqnaa',
+                            selected: false,
+                            activeColor: const Color(0xFFDC2626),
+                            activeBg: const Color(0xFFFEE2E2),
+                            onTap: () => _promptReasonAndMarkAbsent(s, _selectedDate, remarks),
+                          ),
+                        ],
                       ] else
                         _buildStatusBox(status),
                     ],
