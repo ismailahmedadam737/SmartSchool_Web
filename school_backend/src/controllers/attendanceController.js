@@ -62,9 +62,9 @@ exports.getDailyReport = async (req, res) => {
 // Soo qaadista Warbixinta Bisha (30 Days)
 exports.getSummary = async (req, res) => {
   try {
-    const { class_name, month } = req.query;
+    const { class_name, month, year_month } = req.query;
     const tenantId = getTenantId(req);
-    const summary = await AttendanceModel.getMonthlySummary(class_name, month, tenantId);
+    const summary = await AttendanceModel.getMonthlySummary(class_name, month, tenantId, year_month);
     res.status(200).json(summary);
   } catch (error) {
     res.status(500).json({ error: error.message });

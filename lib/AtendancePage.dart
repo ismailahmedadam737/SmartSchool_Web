@@ -70,8 +70,12 @@ class _AttendancePageState extends State<AttendancePage> {
 
   String _ymd(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
 
+  String _norm(String v) => v.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+
   String _cellKey(String studentName, String className, String ymd) =>
-      '${studentName.trim().toLowerCase()}||${className.trim().toLowerCase()}||$ymd';
+      '${_norm(studentName)}||${_norm(className)}||$ymd';
+
+  String _studentKey(StudentModel s) => '${_norm(s.name)}||${_norm(s.className)}';
 
   Future<void> _initData() async {
     setState(() => _isLoading = true);
@@ -106,6 +110,14 @@ class _AttendancePageState extends State<AttendancePage> {
   Future<void> _loadAttendanceWindow({bool showSpinner = false}) async {
     if (showSpinner && mounted) setState(() => _isRefreshing = true);
 
+    // Hydrate cached attendance immediately so closing/reopening page never loses marks
+    final cached = ApiService.readAttendanceCache();
+    if (cached.isNotEmpty && _attendanceMap.isEmpty && mounted) {
+      setState(() {
+        _attendanceMap.addAll(cached);
+      });
+    }
+
     final monthStart = DateTime(_selectedMonth.year, _selectedMonth.month, 1);
     final monthEnd = DateTime(_selectedMonth.year, _selectedMonth.month + 1, 0);
     final weekEnd = _weekStartSaturday.add(const Duration(days: 5));
@@ -127,7 +139,6 @@ class _AttendancePageState extends State<AttendancePage> {
           setState(() {
             _usingRangeEndpoint = true;
             _monthlyFallbackStats.clear();
-            _attendanceMap.clear();
             for (final r in rows) {
               final sName = (r['student_name'] ?? '').toString();
               final cName = (r['class_name'] ?? '').toString();
@@ -145,30 +156,32 @@ class _AttendancePageState extends State<AttendancePage> {
             _isLoading = false;
             _isRefreshing = false;
           });
+          ApiService.saveAttendanceCache(_attendanceMap);
         }
         return;
       }
 
-      // Fallback against live endpoints (/report/daily & /report/monthly) so previous weeks + whole month always load
+      // Fallback against live endpoints (/report/daily & /report/monthly)
       final targetClasses = _selectedClass != null
           ? <String>[_selectedClass!]
           : List<String>.from(_activeClasses);
       final weekAndSelectedDates = <String>{
-        ..._weekDays.map(_ymd),
         _ymd(_selectedDate),
+        ..._weekDays.map(_ymd),
       }.toList();
       final monthName = DateFormat('MMMM').format(_selectedMonth);
+      final ym = DateFormat('yyyy-MM').format(_selectedMonth);
 
-      final Map<String, Map<String, String>> nextMap = {};
+      final Map<String, Map<String, String>> nextMap = Map<String, Map<String, String>>.from(cached);
       final Map<String, Map<String, int>> nextMonthly = {};
 
       final dailyPairs = <(String cls, String dt)>[
-        for (final cls in targetClasses)
-          for (final dt in weekAndSelectedDates) (cls, dt),
+        for (final dt in weekAndSelectedDates)
+          for (final cls in targetClasses) (cls, dt),
       ];
 
-      for (int i = 0; i < dailyPairs.length; i += 12) {
-        final chunk = dailyPairs.sublist(i, (i + 12).clamp(0, dailyPairs.length));
+      for (int i = 0; i < dailyPairs.length; i += 4) {
+        final chunk = dailyPairs.sublist(i, (i + 4).clamp(0, dailyPairs.length));
         await Future.wait(chunk.map((pair) async {
           final dayRows = await ApiService.getDailyReport(pair.$1, pair.$2);
           for (final r in dayRows) {
@@ -186,16 +199,20 @@ class _AttendancePageState extends State<AttendancePage> {
         }));
       }
 
-      for (int i = 0; i < targetClasses.length; i += 8) {
-        final chunk = targetClasses.sublist(i, (i + 8).clamp(0, targetClasses.length));
+      for (int i = 0; i < targetClasses.length; i += 4) {
+        final chunk = targetClasses.sublist(i, (i + 4).clamp(0, targetClasses.length));
         await Future.wait(chunk.map((cls) async {
-          final summaryRows = await ApiService.getMonthlyAttendanceSummary(cls, monthName);
+          final summaryRows = await ApiService.getMonthlyAttendanceSummary(
+            cls,
+            monthName,
+            yearMonth: ym,
+          );
           for (final r in summaryRows) {
             final sName = (r['student_name'] ?? '').toString();
             final p = int.tryParse((r['present_days'] ?? '0').toString()) ?? 0;
             final a = int.tryParse((r['absent_days'] ?? '0').toString()) ?? 0;
             if (sName.isNotEmpty) {
-              final sk = '${sName.trim().toLowerCase()}||${cls.trim().toLowerCase()}';
+              final sk = '${_norm(sName)}||${_norm(cls)}';
               nextMonthly[sk] = {'present': p, 'absent': a};
             }
           }
@@ -214,6 +231,7 @@ class _AttendancePageState extends State<AttendancePage> {
           _isLoading = false;
           _isRefreshing = false;
         });
+        ApiService.saveAttendanceCache(_attendanceMap);
       }
     } catch (_) {
       if (mounted) {
@@ -255,7 +273,7 @@ class _AttendancePageState extends State<AttendancePage> {
   }
 
   Map<String, int> _studentMonthlyStats(StudentModel s) {
-    final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
+    final sk = _studentKey(s);
     if (!_usingRangeEndpoint && _monthlyFallbackStats.containsKey(sk)) {
       return _monthlyFallbackStats[sk]!;
     }
@@ -273,37 +291,58 @@ class _AttendancePageState extends State<AttendancePage> {
   }
 
   Map<String, int> _overallMonthlyStats() {
-    if (!_usingRangeEndpoint && _monthlyFallbackStats.isNotEmpty) {
-      int present = 0;
-      int absent = 0;
-      for (final s in _classScopedStudents) {
-        final sk = '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}';
-        final st = _monthlyFallbackStats[sk];
-        if (st != null) {
-          present += st['present'] ?? 0;
-          absent += st['absent'] ?? 0;
-        }
-      }
-      return {'present': present, 'absent': absent};
+    final visible = _filteredStudents;
+    // Haddii hal arday la raadiyey -> soo bandhig tirada ardaygaas bishaas oo keliya
+    if (visible.length == 1) {
+      final st = _studentMonthlyStats(visible.first);
+      final p = st['present'] ?? 0;
+      final a = st['absent'] ?? 0;
+      final rate = (p + a) == 0 ? 0 : ((p / (p + a)) * 100).round();
+      return {'present': p, 'absent': a, 'rate': rate};
     }
 
+    // Marka fasal ama dhammaan la eegayo -> xisaabi maalmaha bisha (oo aan dhaafin 27-31 casho, ha isku darin 132!)
     final ym = DateFormat('yyyy-MM').format(_selectedMonth);
-    final scopedKeys = _classScopedStudents
-        .map((s) => '${s.name.trim().toLowerCase()}||${s.className.trim().toLowerCase()}||')
-        .toSet();
-    int present = 0;
-    int absent = 0;
+    final scopedKeys = _classScopedStudents.map((s) => '${_studentKey(s)}||').toSet();
+    final presentDates = <String>{};
+    final absentDates = <String>{};
+    int sumP = 0;
+    int sumA = 0;
+
+    for (final s in _classScopedStudents) {
+      final st = _studentMonthlyStats(s);
+      sumP += st['present'] ?? 0;
+      sumA += st['absent'] ?? 0;
+    }
+
     _attendanceMap.forEach((k, v) {
       final parts = k.split('||');
       if (parts.length == 3 && parts[2].startsWith('$ym-')) {
         final studentPrefix = '${parts[0]}||${parts[1]}||';
         if (_selectedClass == null || scopedKeys.contains(studentPrefix)) {
-          if (v['status'] == 'Present') present++;
-          if (v['status'] == 'Absent') absent++;
+          if (v['status'] == 'Present') presentDates.add(parts[2]);
+          if (v['status'] == 'Absent') absentDates.add(parts[2]);
         }
       }
     });
-    return {'present': present, 'absent': absent};
+
+    int displayPresent = presentDates.length;
+    int displayAbsent = absentDates.length;
+    if (displayPresent == 0 && sumP > 0) {
+      for (final s in _classScopedStudents) {
+        final p = _studentMonthlyStats(s)['present'] ?? 0;
+        if (p > displayPresent) displayPresent = p;
+      }
+    }
+    if (displayAbsent == 0 && sumA > 0) {
+      for (final s in _classScopedStudents) {
+        final a = _studentMonthlyStats(s)['absent'] ?? 0;
+        if (a > displayAbsent) displayAbsent = a;
+      }
+    }
+
+    final rate = (sumP + sumA) == 0 ? 0 : ((sumP / (sumP + sumA)) * 100).round();
+    return {'present': displayPresent, 'absent': displayAbsent, 'rate': rate};
   }
 
   String _somaliWeekdayLabel(DateTime d) {
@@ -510,7 +549,7 @@ class _AttendancePageState extends State<AttendancePage> {
                 parsedDt != null &&
                 parsedDt.year == _selectedMonth.year &&
                 parsedDt.month == _selectedMonth.month) {
-              final sk = '${sName.trim().toLowerCase()}||${cName.trim().toLowerCase()}';
+              final sk = '${_norm(sName)}||${_norm(cName)}';
               final cur = Map<String, int>.from(_monthlyFallbackStats[sk] ?? {'present': 0, 'absent': 0});
               if (st == 'Present') {
                 cur['present'] = (cur['present'] ?? 0) + 1;
@@ -522,6 +561,7 @@ class _AttendancePageState extends State<AttendancePage> {
           }
           _isBulkSaving = false;
         });
+        ApiService.saveAttendanceCache(_attendanceMap);
 
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -1262,6 +1302,7 @@ class _AttendancePageState extends State<AttendancePage> {
           }
           _isBulkSaving = false;
         });
+        ApiService.clearAttendanceCache(yearMonth: choice == 'month' ? ym : null);
         await _loadAttendanceWindow(showSpinner: true);
         if (mounted) {
           ScaffoldMessenger.of(context)
@@ -1679,7 +1720,7 @@ class _AttendancePageState extends State<AttendancePage> {
     final stats = _overallMonthlyStats();
     final present = stats['present'] ?? 0;
     final absent = stats['absent'] ?? 0;
-    final rate = (present + absent) == 0 ? 0 : ((present / (present + absent)) * 100).round();
+    final rate = stats['rate'] ?? ((present + absent) == 0 ? 0 : ((present / (present + absent)) * 100).round());
     final ym = DateFormat('yyyy-MM').format(_selectedMonth);
     final schoolDays = _schoolDaysInMonth(_selectedMonth);
 

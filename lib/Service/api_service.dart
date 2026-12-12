@@ -436,11 +436,15 @@ class ApiService {
 
   static Future<List<Map<String, dynamic>>> getMonthlyAttendanceSummary(
     String className,
-    String monthName,
-  ) async {
+    String monthName, {
+    String? yearMonth,
+  }) async {
     try {
+      final ymParam = (yearMonth != null && yearMonth.isNotEmpty)
+          ? "&year_month=${Uri.encodeComponent(yearMonth)}"
+          : "";
       final uri = Uri.parse(
-        "$attendanceUrl/report/monthly?class_name=${Uri.encodeComponent(className)}&month=${Uri.encodeComponent(monthName)}",
+        "$attendanceUrl/report/monthly?class_name=${Uri.encodeComponent(className)}&month=${Uri.encodeComponent(monthName)}$ymParam",
       );
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
@@ -451,6 +455,48 @@ class ApiService {
       log("Error fetching monthly attendance summary: $e");
     }
     return [];
+  }
+
+  static String _attendanceCacheKey() =>
+      'attendance_cache_t${currentTenantId ?? 0}';
+
+  static void saveAttendanceCache(Map<String, Map<String, String>> cacheMap) {
+    try {
+      _saveToStorage(_attendanceCacheKey(), jsonEncode(cacheMap));
+    } catch (_) {}
+  }
+
+  static Map<String, Map<String, String>> readAttendanceCache() {
+    final result = <String, Map<String, String>>{};
+    try {
+      final raw = _readFromStorage(_attendanceCacheKey());
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v is Map) {
+              result[k.toString()] = v.map((ek, ev) => MapEntry(ek.toString(), ev?.toString() ?? ''));
+            }
+          });
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  static void clearAttendanceCache({String? yearMonth}) {
+    try {
+      if (yearMonth == null || yearMonth.isEmpty) {
+        _saveToStorage(_attendanceCacheKey(), '{}');
+      } else {
+        final existing = readAttendanceCache();
+        existing.removeWhere((k, _) {
+          final parts = k.split('||');
+          return parts.length == 3 && parts[2].startsWith('$yearMonth-');
+        });
+        saveAttendanceCache(existing);
+      }
+    } catch (_) {}
   }
 
   static Future<Map<String, dynamic>> submitAttendanceBatch(

@@ -91,57 +91,39 @@ class AttendanceModel {
   }
 
   // 3. Xisaabinta guud ee bisha (30-ka maalmood) (tenant-scoped)
-  static async getMonthlySummary(className, month, tenantId) {
+  static async getMonthlySummary(className, month, tenantId, yearMonth = null) {
     await ensureAttendanceSchemaOnce();
-    const hasMonth = month && month.trim() !== '' && month.toUpperCase() !== 'ALL';
-    let query, values;
-    if (tenantId) {
-      query = hasMonth
-        ? `
-          SELECT 
-            student_name,
-            COUNT(*) FILTER (WHERE status = 'Present') as present_days,
-            COUNT(*) FILTER (WHERE status = 'Absent') as absent_days,
-            ARRAY_AGG(attendance_date || ': ' || remarks) FILTER (WHERE remarks IS NOT NULL AND remarks <> '') as history_remarks
-          FROM attendance
-          WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1)) AND LOWER(TRIM(month_name)) = LOWER(TRIM($2)) AND (tenant_id = $3 OR tenant_id IS NULL)
-          GROUP BY student_name;
-        `
-        : `
-          SELECT 
-            student_name,
-            COUNT(*) FILTER (WHERE status = 'Present') as present_days,
-            COUNT(*) FILTER (WHERE status = 'Absent') as absent_days,
-            ARRAY_AGG(attendance_date || ': ' || remarks) FILTER (WHERE remarks IS NOT NULL AND remarks <> '') as history_remarks
-          FROM attendance
-          WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1)) AND (tenant_id = $2 OR tenant_id IS NULL)
-          GROUP BY student_name;
-        `;
-      values = hasMonth ? [className, month, tenantId] : [className, tenantId];
-    } else {
-      query = hasMonth
-        ? `
-          SELECT 
-            student_name,
-            COUNT(*) FILTER (WHERE status = 'Present') as present_days,
-            COUNT(*) FILTER (WHERE status = 'Absent') as absent_days,
-            ARRAY_AGG(attendance_date || ': ' || remarks) FILTER (WHERE remarks IS NOT NULL AND remarks <> '') as history_remarks
-          FROM attendance
-          WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1)) AND LOWER(TRIM(month_name)) = LOWER(TRIM($2))
-          GROUP BY student_name;
-        `
-        : `
-          SELECT 
-            student_name,
-            COUNT(*) FILTER (WHERE status = 'Present') as present_days,
-            COUNT(*) FILTER (WHERE status = 'Absent') as absent_days,
-            ARRAY_AGG(attendance_date || ': ' || remarks) FILTER (WHERE remarks IS NOT NULL AND remarks <> '') as history_remarks
-          FROM attendance
-          WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1))
-          GROUP BY student_name;
-        `;
-      values = hasMonth ? [className, month] : [className];
+    const hasYearMonth = yearMonth && /^\d{4}-\d{2}$/.test(String(yearMonth).trim());
+    const hasMonth = !hasYearMonth && month && month.trim() !== '' && month.toUpperCase() !== 'ALL';
+    const conditions = [`LOWER(TRIM(class_name)) = LOWER(TRIM($1))`];
+    const values = [className];
+    let idx = 2;
+
+    if (hasYearMonth) {
+      conditions.push(`LEFT(attendance_date::text, 7) = $${idx}`);
+      values.push(String(yearMonth).trim());
+      idx++;
+    } else if (hasMonth) {
+      conditions.push(`LOWER(TRIM(month_name)) = LOWER(TRIM($${idx}))`);
+      values.push(month.trim());
+      idx++;
     }
+    if (tenantId) {
+      conditions.push(`(tenant_id = $${idx} OR tenant_id IS NULL)`);
+      values.push(tenantId);
+      idx++;
+    }
+
+    const query = `
+      SELECT 
+        student_name,
+        COUNT(DISTINCT LEFT(attendance_date::text, 10)) FILTER (WHERE status = 'Present') as present_days,
+        COUNT(DISTINCT LEFT(attendance_date::text, 10)) FILTER (WHERE status = 'Absent') as absent_days,
+        ARRAY_AGG(attendance_date || ': ' || remarks) FILTER (WHERE remarks IS NOT NULL AND remarks <> '') as history_remarks
+      FROM attendance
+      WHERE ${conditions.join(' AND ')}
+      GROUP BY student_name;
+    `;
     const { rows } = await pool.query(query, values);
     return rows;
   }
