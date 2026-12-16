@@ -51,12 +51,14 @@ class _ExamReportPageState extends State<ExamReportPage> {
   final Map<String, Map<String, int>> _absentCountsByClass = {};
   late List<StudentModel> _students;
   late List<String> _classes;
+  late Map<String, int> _effectiveMaxMarks;
 
   @override
   void initState() {
     super.initState();
     _students = List<StudentModel>.from(widget.allStudents);
     _classes = List<String>.from(widget.availableClasses);
+    _effectiveMaxMarks = Map<String, int>.from(widget.examMaxMarks);
     selectedClass = widget.initialClass ??
         (_classes.isNotEmpty ? _classes.first : null);
     examType1 = 'Term 1';
@@ -67,10 +69,21 @@ class _ExamReportPageState extends State<ExamReportPage> {
 
   Future<void> _loadSchoolLogo() async {
     try {
+      final localMaxRaw = ApiService.readStorage('exam_max_marks_config');
+      if (localMaxRaw != null && localMaxRaw.isNotEmpty) {
+        final decoded = jsonDecode(localMaxRaw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final v = int.tryParse(entry.value.toString());
+            if (v != null && v > 0) _effectiveMaxMarks[entry.key.toString()] = v;
+          }
+        }
+      }
       final saved = await ApiService.getPersistentSetting('school_logo_base64');
       final savedPrincipal = await ApiService.getPersistentSetting('school_principal_name');
       final savedHeadExams = await ApiService.getPersistentSetting('school_head_of_exams_name');
       final savedEmail = await ApiService.getPersistentSetting('school_report_email');
+      final savedMaxMarks = await ApiService.getPersistentSetting('exam_max_marks_config');
       if (mounted) {
         setState(() {
           if (saved != null && saved.isNotEmpty) {
@@ -80,6 +93,17 @@ class _ExamReportPageState extends State<ExamReportPage> {
           if (savedPrincipal != null) _principalName = savedPrincipal;
           if (savedHeadExams != null) _headOfExamsName = savedHeadExams;
           if (savedEmail != null) _schoolEmail = savedEmail;
+          if (savedMaxMarks != null && savedMaxMarks.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(savedMaxMarks);
+              if (decoded is Map) {
+                for (final entry in decoded.entries) {
+                  final v = int.tryParse(entry.value.toString());
+                  if (v != null && v > 0) _effectiveMaxMarks[entry.key.toString()] = v;
+                }
+              }
+            } catch (_) {}
+          }
         });
       }
     } catch (_) {}
@@ -246,7 +270,14 @@ class _ExamReportPageState extends State<ExamReportPage> {
   }
 
   List<String> get _reportExamTypes {
-    final list = <String>['Term 1', 'Term 2'];
+    final list = <String>[
+      'Term 1',
+      'Term 2',
+      'Monthly Exam',
+      'Term 1 (Gaar)',
+      'Pre-Final',
+      'Final Exam',
+    ];
     for (final t in widget.examTypes) {
       if (!list.contains(t)) list.add(t);
     }
@@ -256,18 +287,21 @@ class _ExamReportPageState extends State<ExamReportPage> {
   int _examMaxMark(String examType) {
     final norm = examType.trim().toLowerCase();
     if (norm == 'term 1') {
-      return (widget.examMaxMarks['Monthly Exam'] ?? 10) +
-          (widget.examMaxMarks['Term 1'] ?? 40);
+      return (_effectiveMaxMarks['Monthly Exam'] ?? 10) +
+          (_effectiveMaxMarks['Term 1'] ?? 40);
     }
     if (norm == 'term 2') {
-      return (widget.examMaxMarks['Pre-Final'] ??
-              widget.examMaxMarks['Pre-Monthly'] ??
+      return (_effectiveMaxMarks['Pre-Final'] ??
+              _effectiveMaxMarks['Pre-Monthly'] ??
               20) +
-          (widget.examMaxMarks['Final Exam'] ??
-              widget.examMaxMarks['Term 2'] ??
+          (_effectiveMaxMarks['Final Exam'] ??
+              _effectiveMaxMarks['Term 2'] ??
               30);
     }
-    return widget.examMaxMarks[examType] ?? 100;
+    if (norm == 'term 1 (gaar)') {
+      return _effectiveMaxMarks['Term 1'] ?? 40;
+    }
+    return _effectiveMaxMarks[examType] ?? 100;
   }
 
   num? _rawScore(StudentModel s, String examType, String subject) {
@@ -302,6 +336,9 @@ class _ExamReportPageState extends State<ExamReportPage> {
       final t2 = _rawScore(s, 'Term 2', subject);
       if (pf == null && pm == null && fn == null && t2 == null) return null;
       return (pf ?? 0) + (pm ?? 0) + (fn ?? 0) + (t2 ?? 0);
+    }
+    if (norm == 'term 1 (gaar)') {
+      return _rawScore(s, 'Term 1', subject);
     }
     return _rawScore(s, examType, subject);
   }
@@ -361,6 +398,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
   String _shortExamLabel(String examType) {
     if (examType == 'Monthly Exam') return 'M1';
     if (examType == 'Term 1') return 'T1';
+    if (examType == 'Term 1 (Gaar)') return 'T1E';
     if (examType == 'Term 2') return 'T2';
     if (examType == 'Pre-Monthly') return 'PM';
     if (examType == 'Pre-Final') return 'PF';

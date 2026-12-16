@@ -69,7 +69,35 @@ class _ExaminationPageState extends State<ExaminationPage> {
       isTeacherView = true;
     }
     _loadSavedSubjects();
+    _loadSavedExamMaxMarks();
     _loadInitialData();
+  }
+
+  Future<void> _loadSavedExamMaxMarks() async {
+    void applyJson(String? raw) {
+      if (raw == null || raw.isEmpty) return;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final v = int.tryParse(entry.value.toString());
+            if (v != null && v > 0) {
+              examMaxMarks[entry.key.toString()] = v;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    applyJson(ApiService.readStorage('exam_max_marks_config'));
+    try {
+      final saved = await ApiService.getPersistentSetting('exam_max_marks_config');
+      if (saved != null && saved.isNotEmpty) {
+        if (mounted) {
+          setState(() => applyJson(saved));
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadSavedSubjects() async {
@@ -604,46 +632,109 @@ pw.Text(
   }
 
   void _showSettings() {
+    final controllers = <String, TextEditingController>{
+      for (final k in examMaxMarks.keys)
+        k: TextEditingController(text: examMaxMarks[k].toString()),
+    };
+
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("Settings"),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text("Max Marks per Exam:", style: TextStyle(fontWeight: FontWeight.bold)),
-              ...examMaxMarks.keys.map((type) {
-                return ListTile(
-                  title: Text(type),
-                  trailing: SizedBox(
-                    width: 50,
-                    child: TextFormField(
-                      initialValue: examMaxMarks[type].toString(),
-                      keyboardType: TextInputType.number,
-                      onChanged: (val) => examMaxMarks[type] = int.tryParse(val) ?? 0,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text("Settings"),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text("Habka Dhibcaha (Presets):", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      label: const Text("10 / 40 (Monthlies 10, Terms 40)", style: TextStyle(fontSize: 11.5)),
+                      onPressed: () {
+                        setDlgState(() {
+                          controllers['Monthly Exam']?.text = '10';
+                          controllers['Term 1']?.text = '40';
+                          controllers['Pre-Final']?.text = '10';
+                          controllers['Final Exam']?.text = '40';
+                        });
+                      },
                     ),
-                  ),
-                );
-              }).toList(),
-              const Divider(),
-              const Text("Yearly Maintenance:", style: TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 10),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _resetYearlyRecords();
-                },
-                icon: const Icon(Icons.delete_sweep, color: Colors.white),
-                label: const Text("Reset All Exam Records"),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-              ),
-            ],
+                    ActionChip(
+                      label: const Text("25 / 25 (Midwalba 25)", style: TextStyle(fontSize: 11.5)),
+                      onPressed: () {
+                        setDlgState(() {
+                          controllers['Monthly Exam']?.text = '25';
+                          controllers['Term 1']?.text = '25';
+                          controllers['Pre-Final']?.text = '25';
+                          controllers['Final Exam']?.text = '25';
+                        });
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text("Max Marks per Exam:", style: TextStyle(fontWeight: FontWeight.bold)),
+                ...examMaxMarks.keys.map((type) {
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(type),
+                    trailing: SizedBox(
+                      width: 60,
+                      child: TextFormField(
+                        controller: controllers[type],
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                const Divider(),
+                const Text("Yearly Maintenance:", style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _resetYearlyRecords();
+                  },
+                  icon: const Icon(Icons.delete_sweep, color: Colors.white),
+                  label: const Text("Reset All Exam Records"),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                setState(() {
+                  for (final type in examMaxMarks.keys.toList()) {
+                    final parsed = int.tryParse(controllers[type]?.text.trim() ?? '');
+                    if (parsed != null && parsed > 0) {
+                      examMaxMarks[type] = parsed;
+                    }
+                  }
+                });
+                final encoded = jsonEncode(examMaxMarks);
+                ApiService.savePersistentSetting('exam_max_marks_config', encoded);
+                Navigator.pop(context);
+              },
+              child: const Text("OK"),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text("OK"))
-        ],
       ),
     );
   }
