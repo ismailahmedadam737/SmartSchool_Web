@@ -59,14 +59,8 @@ class _ExamReportPageState extends State<ExamReportPage> {
     _classes = List<String>.from(widget.availableClasses);
     selectedClass = widget.initialClass ??
         (_classes.isNotEmpty ? _classes.first : null);
-    examType1 = widget.examTypes.contains('Term 1')
-        ? 'Term 1'
-        : (widget.examTypes.isNotEmpty ? widget.examTypes.first : 'Monthly Exam');
-    examType2 = widget.examTypes.contains('Term 2')
-        ? 'Term 2'
-        : (widget.examTypes.contains('Final Exam')
-            ? 'Final Exam'
-            : (widget.examTypes.length > 1 ? widget.examTypes.last : examType1));
+    examType1 = 'Term 1';
+    examType2 = 'Term 2';
     _loadSchoolLogo();
     _fetchAllScopeResults();
   }
@@ -251,7 +245,32 @@ class _ExamReportPageState extends State<ExamReportPage> {
     }
   }
 
-  num? _getScore(StudentModel s, String examType, String subject) {
+  List<String> get _reportExamTypes {
+    final list = <String>['Term 1', 'Term 2'];
+    for (final t in widget.examTypes) {
+      if (!list.contains(t)) list.add(t);
+    }
+    return list;
+  }
+
+  int _examMaxMark(String examType) {
+    final norm = examType.trim().toLowerCase();
+    if (norm == 'term 1') {
+      return (widget.examMaxMarks['Monthly Exam'] ?? 10) +
+          (widget.examMaxMarks['Term 1'] ?? 40);
+    }
+    if (norm == 'term 2') {
+      return (widget.examMaxMarks['Pre-Final'] ??
+              widget.examMaxMarks['Pre-Monthly'] ??
+              20) +
+          (widget.examMaxMarks['Final Exam'] ??
+              widget.examMaxMarks['Term 2'] ??
+              30);
+    }
+    return widget.examMaxMarks[examType] ?? 100;
+  }
+
+  num? _rawScore(StudentModel s, String examType, String subject) {
     final id = s.id ?? int.tryParse(s.idString) ?? 0;
     final results = _resultsByStudentId[id];
     if (results == null) return null;
@@ -266,6 +285,25 @@ class _ExamReportPageState extends State<ExamReportPage> {
       }
     }
     return null;
+  }
+
+  num? _getScore(StudentModel s, String examType, String subject) {
+    final norm = examType.trim().toLowerCase();
+    if (norm == 'term 1') {
+      final m1 = _rawScore(s, 'Monthly Exam', subject);
+      final t1 = _rawScore(s, 'Term 1', subject);
+      if (m1 == null && t1 == null) return null;
+      return (m1 ?? 0) + (t1 ?? 0);
+    }
+    if (norm == 'term 2') {
+      final pf = _rawScore(s, 'Pre-Final', subject);
+      final pm = _rawScore(s, 'Pre-Monthly', subject);
+      final fn = _rawScore(s, 'Final Exam', subject);
+      final t2 = _rawScore(s, 'Term 2', subject);
+      if (pf == null && pm == null && fn == null && t2 == null) return null;
+      return (pf ?? 0) + (pm ?? 0) + (fn ?? 0) + (t2 ?? 0);
+    }
+    return _rawScore(s, examType, subject);
   }
 
   num _getExamTotal(StudentModel s, String examType) {
@@ -432,7 +470,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                       child: DropdownButton<String>(
                         value: examType1,
                         underline: const SizedBox(),
-                        items: widget.examTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                        items: _reportExamTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
                         onChanged: (val) => setState(() => examType1 = val!),
                       ),
                     ),
@@ -453,7 +491,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                       child: DropdownButton<String>(
                         value: examType2,
                         underline: const SizedBox(),
-                        items: widget.examTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                        items: _reportExamTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
                         onChanged: (val) => setState(() => examType2 = val!),
                       ),
                     ),
@@ -585,7 +623,11 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                       _bannerPill('Academic year: ${DateTime.now().year}/${DateTime.now().year + 1}'),
                                       _bannerPill('$examType1 + $examType2'),
                                       _bannerPill('Scope: ${selectedClass ?? "All Classes"}'),
-                                      _bannerPill('Max mark: ${widget.examMaxMarks[examType1] ?? 100} / ${widget.examMaxMarks[examType2] ?? 100}'),
+                                      _bannerPill(
+                                        _examMaxMark(examType1) == _examMaxMark(examType2)
+                                            ? 'Max mark: ${_examMaxMark(examType1)}'
+                                            : 'Max mark: ${_examMaxMark(examType1)} / ${_examMaxMark(examType2)}',
+                                      ),
                                       _bannerPill('Type: Marks entered'),
                                       _bannerPill('Prepared by: Exam Office'),
                                     ],
@@ -1520,7 +1562,11 @@ class _ExamReportPageState extends State<ExamReportPage> {
                     _pdfPill('Academic year: ${DateTime.now().year}/${DateTime.now().year + 1}'),
                     _pdfPill('$examType1 + $examType2'),
                     _pdfPill('Scope: ${selectedClass ?? "All Classes"}'),
-                    _pdfPill('Max mark: ${widget.examMaxMarks[examType1] ?? 100} / ${widget.examMaxMarks[examType2] ?? 100}'),
+                    _pdfPill(
+                      _examMaxMark(examType1) == _examMaxMark(examType2)
+                          ? 'Max mark: ${_examMaxMark(examType1)}'
+                          : 'Max mark: ${_examMaxMark(examType1)} / ${_examMaxMark(examType2)}',
+                    ),
                     _pdfPill('Type: Marks entered'),
                     _pdfPill('Prepared by: Exam Office'),
                   ],
@@ -1871,7 +1917,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
               });
             }
           }
-          final int maxPerSubj = widget.examMaxMarks[selectedTerm] ?? 100;
+          final int maxPerSubj = _examMaxMark(selectedTerm);
           final num passMark = maxPerSubj / 2;
           final int totalMax = widget.subjects.length * maxPerSubj;
           final num obtainedTotal = _getExamTotal(student, selectedTerm);
@@ -1927,7 +1973,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
                                 value: selectedTerm,
                                 underline: const SizedBox(),
                                 isDense: true,
-                                items: widget.examTypes
+                                items: _reportExamTypes
                                     .map((e) => DropdownMenuItem(value: e, child: Text(e, style: const TextStyle(fontSize: 12))))
                                     .toList(),
                                 onChanged: (val) {
@@ -2535,7 +2581,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
     required String assignmentsText,
   }) async {
     final pdf = pw.Document();
-    final int maxPerSubj = widget.examMaxMarks[selectedTerm] ?? 100;
+    final int maxPerSubj = _examMaxMark(selectedTerm);
     final num passMark = maxPerSubj / 2;
     final int totalMax = widget.subjects.length * maxPerSubj;
     final num obtainedTotal = _getExamTotal(student, selectedTerm);
