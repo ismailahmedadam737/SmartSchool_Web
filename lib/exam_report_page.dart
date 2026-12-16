@@ -59,8 +59,14 @@ class _ExamReportPageState extends State<ExamReportPage> {
     _classes = List<String>.from(widget.availableClasses);
     selectedClass = widget.initialClass ??
         (_classes.isNotEmpty ? _classes.first : null);
-    examType1 = widget.examTypes.isNotEmpty ? widget.examTypes.first : 'Monthly Exam';
-    examType2 = widget.examTypes.length > 1 ? widget.examTypes[1] : examType1;
+    examType1 = widget.examTypes.contains('Term 1')
+        ? 'Term 1'
+        : (widget.examTypes.isNotEmpty ? widget.examTypes.first : 'Monthly Exam');
+    examType2 = widget.examTypes.contains('Term 2')
+        ? 'Term 2'
+        : (widget.examTypes.contains('Final Exam')
+            ? 'Final Exam'
+            : (widget.examTypes.length > 1 ? widget.examTypes.last : examType1));
     _loadSchoolLogo();
     _fetchAllScopeResults();
   }
@@ -317,6 +323,8 @@ class _ExamReportPageState extends State<ExamReportPage> {
   String _shortExamLabel(String examType) {
     if (examType == 'Monthly Exam') return 'M1';
     if (examType == 'Term 1') return 'T1';
+    if (examType == 'Term 2') return 'T2';
+    if (examType == 'Pre-Monthly') return 'PM';
     if (examType == 'Pre-Final') return 'PF';
     if (examType == 'Final Exam') return 'FN';
     return 'E1';
