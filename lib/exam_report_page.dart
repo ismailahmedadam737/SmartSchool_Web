@@ -273,6 +273,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
     final list = <String>[
       'Term 1',
       'Term 2',
+      'Final (Term 1 + Term 2)',
       'Monthly Exam',
       'Term 1 (Gaar)',
       'Pre-Final',
@@ -286,6 +287,9 @@ class _ExamReportPageState extends State<ExamReportPage> {
 
   int _examMaxMark(String examType) {
     final norm = examType.trim().toLowerCase();
+    if (norm == 'final (term 1 + term 2)') {
+      return _examMaxMark('Term 1') + _examMaxMark('Term 2');
+    }
     if (norm == 'term 1') {
       return (_effectiveMaxMarks['Monthly Exam'] ?? 10) +
           (_effectiveMaxMarks['Term 1'] ?? 40);
@@ -323,6 +327,12 @@ class _ExamReportPageState extends State<ExamReportPage> {
 
   num? _getScore(StudentModel s, String examType, String subject) {
     final norm = examType.trim().toLowerCase();
+    if (norm == 'final (term 1 + term 2)') {
+      final t1 = _getScore(s, 'Term 1', subject);
+      final t2 = _getScore(s, 'Term 2', subject);
+      if (t1 == null && t2 == null) return null;
+      return (t1 ?? 0) + (t2 ?? 0);
+    }
     if (norm == 'term 1') {
       final m1 = _rawScore(s, 'Monthly Exam', subject);
       final t1 = _rawScore(s, 'Term 1', subject);
@@ -396,6 +406,7 @@ class _ExamReportPageState extends State<ExamReportPage> {
   }
 
   String _shortExamLabel(String examType) {
+    if (examType == 'Final (Term 1 + Term 2)') return 'FT';
     if (examType == 'Monthly Exam') return 'M1';
     if (examType == 'Term 1') return 'T1';
     if (examType == 'Term 1 (Gaar)') return 'T1E';
